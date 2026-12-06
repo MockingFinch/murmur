@@ -14,7 +14,7 @@ struct LookupHostView: View {
 
     var body: some View {
         let pad = LookupController.shadowPad
-        let alignment: Alignment = model.anchorBelow ? .top : .bottom
+        let alignment: Alignment = model.anchorBelow ? .topLeading : .bottomLeading
         ZStack(alignment: alignment) {
             if model.isVisible {
                 LookupView(
@@ -1276,8 +1276,8 @@ private struct LookupCardLayout: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let point = CGPoint(x: bounds.midX, y: anchorTop ? bounds.minY : bounds.maxY)
-        let anchor: UnitPoint = anchorTop ? .top : .bottom
+        let point = CGPoint(x: bounds.minX, y: anchorTop ? bounds.minY : bounds.maxY)
+        let anchor: UnitPoint = anchorTop ? .topLeading : .bottomLeading
         for subview in subviews {
             subview.place(at: point, anchor: anchor, proposal: .unspecified)
         }

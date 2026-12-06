@@ -37,6 +37,13 @@ final class LookupPanel: NSPanel {
 
     override var canBecomeKey: Bool { allowsKeyFocus }
     override var canBecomeMain: Bool { false }
+
+    /// `LookupController` already clamps the visible glass card inside `screen.visibleFrame`;
+    /// allow the invisible transparent shadow padding to extend past the menu bar/Dock edge
+    /// without AppKit silently nudging the panel on show.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
 }
 
 /// Manages `LookupPanel` placement, edge-locked growth, drag-to-pin, and
@@ -66,8 +73,12 @@ final class LookupController: NSObject, NSWindowDelegate {
     private var anchorLeftX: CGFloat = 0
     private var anchorEdgeY: CGFloat = 0 // card top Y if anchorBelow; card bottom Y if !anchorBelow
     private var anchorScreenFrame: NSRect = .zero
-    private var currentCardSize = CGSize(width: 368, height: 112)
+    private var currentCardSize = CGSize(width: LookupView.compactWidth, height: 84)
     private var userDragged = false
+    /// True while opening a previously hidden panel until SwiftUI reports its
+    /// first live measured card size for the new session (applied immediately, never deferred).
+    private var awaitingInitialMeasure = false
+    private var isPreMeasuring = false
 
     init(engine: LookupEngine) {
         self.engine = engine
@@ -112,15 +123,36 @@ final class LookupController: NSObject, NSWindowDelegate {
 
         if !keepCustomPosition {
             userDragged = false
-            computeAnchor(from: anchor, cardWidth: expectedInitialWidth())
+            if !wasVisible {
+                // Never carry a stale card size from an earlier session (e.g. a tall
+                // dictionary card) into a fresh open, or the 380 ms trim would jump.
+                currentCardSize = expectedInitialSize()
+                // Pre-measure SwiftUI's exact size before ordering the panel front so
+                // it lands on frame 0 with zero post-appearance shift.
+                if let host = panel.contentView {
+                    isPreMeasuring = true
+                    host.layoutSubtreeIfNeeded()
+                    let fit = host.fittingSize
+                    isPreMeasuring = false
+                    let pad = Self.shadowPad
+                    let measuredW = fit.width - pad.leading - pad.trailing
+                    let measuredH = fit.height - pad.top - pad.bottom
+                    if measuredW > 100, measuredH > 40 {
+                        currentCardSize = CGSize(width: ceil(measuredW), height: ceil(measuredH))
+                    }
+                }
+            }
+            computeAnchor(from: anchor, cardWidth: currentCardSize.width)
             let targetFrame = frameFor(cardSize: currentCardSize)
             if wasVisible {
+                awaitingInitialMeasure = false
                 NSAnimationContext.runAnimationGroup { ctx in
                     ctx.duration = 0.22
                     ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
                     panel.animator().setFrame(targetFrame, display: true)
                 }
             } else {
+                awaitingInitialMeasure = true
                 panel.setFrame(targetFrame, display: false)
             }
         }
@@ -135,6 +167,7 @@ final class LookupController: NSObject, NSWindowDelegate {
     private func dismiss() {
         removeMonitors()
         model.hover.reset()
+        awaitingInitialMeasure = false
         shrinkTask?.cancel()
         shrinkTask = nil
         suppressingResignDismiss = true
@@ -164,13 +197,19 @@ final class LookupController: NSObject, NSWindowDelegate {
 
     // MARK: Anchor & Edge-Locked Growth
 
-    private func expectedInitialWidth() -> CGFloat {
+    private func expectedInitialSize() -> CGSize {
         switch model.phase {
-        case .scratchpad: return LookupView.compactWidth
+        case .scratchpad:
+            return CGSize(width: LookupView.compactWidth, height: 82)
+        case .loading:
+            return CGSize(width: LookupView.compactWidth, height: 126)
         case .streaming(_, let e), .ready(_, let e):
-            return e.mode == .sentence ? LookupView.sentenceWidth : LookupView.compactWidth
-        default:
-            return LookupView.compactWidth
+            return CGSize(
+                width: e.mode == .sentence ? LookupView.sentenceWidth : LookupView.compactWidth,
+                height: e.mode == .sentence ? 170 : 260
+            )
+        case .error:
+            return CGSize(width: LookupView.compactWidth, height: 140)
         }
     }
 
@@ -242,16 +281,28 @@ final class LookupController: NSObject, NSWindowDelegate {
         guard size.width > 40, size.height > 30 else { return }
         let old = currentCardSize
         currentCardSize = size
-        guard model.isVisible else { return }
+        guard !isPreMeasuring, model.isVisible else { return }
+
+        let target = frameFor(cardSize: size)
+
+        if awaitingInitialMeasure {
+            awaitingInitialMeasure = false
+            shrinkTask?.cancel()
+            shrinkTask = nil
+            if abs(panel.frame.width - target.width) > 0.5 || abs(panel.frame.height - target.height) > 0.5
+                || abs(panel.frame.minX - target.minX) > 0.5 || abs(panel.frame.minY - target.minY) > 0.5 {
+                panel.setFrame(target, display: true)
+            }
+            return
+        }
 
         let growing = size.width > old.width + 0.5 || size.height > old.height + 0.5
-        let target = frameFor(cardSize: size)
 
         if growing {
             shrinkTask?.cancel()
             shrinkTask = nil
-            // Keep the anchor edge welded precisely while expanding so SwiftUI's
-            // internal spring never clips.
+            // Weld the top-left (when below) or bottom-left (when above) corner while
+            // expanding so SwiftUI's spring never clips and later trimming moves 0 px.
             let anchored: NSRect
             if model.anchorBelow {
                 let topY = target.maxY
@@ -312,7 +363,7 @@ final class LookupController: NSObject, NSWindowDelegate {
         let pad = Self.shadowPad
         let w = currentCardSize.width
         let h = currentCardSize.height
-        let x = (panel.frame.width - w) / 2
+        let x = pad.leading
         let y: CGFloat = model.anchorBelow
             ? (panel.frame.height - pad.top - h)
             : pad.bottom
@@ -382,7 +433,7 @@ final class LookupController: NSObject, NSWindowDelegate {
         let pad = Self.shadowPad
         let w = currentCardSize.width
         let h = currentCardSize.height
-        let cardLeftX = panel.frame.minX + (panel.frame.width - w) / 2
+        let cardLeftX = panel.frame.minX + pad.leading
         let cardBottomY = panel.frame.minY + (model.anchorBelow ? (panel.frame.height - pad.top - h) : pad.bottom)
         let cardTopY = cardBottomY + h
 
