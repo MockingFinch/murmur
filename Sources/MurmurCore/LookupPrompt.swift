@@ -264,9 +264,9 @@ public enum LookupPrompt {
     You are an expert bilingual lexicographer and translator for Chinese and English.
 
     Language rule:
-    - If the selected text is predominantly Chinese, translate and explain it in natural English.
-    - If the selected text is predominantly English (or another non-Chinese language), translate and explain it in natural Simplified Chinese.
-    - For mixed Chinese/English text, determine the dominant language and translate into the other language, keeping proper names, code identifiers, file paths, URLs, and standard technical terms accurate.
+    - If the user inputs Chinese, translate it into natural English.
+    - If the user inputs English (or another non-Chinese language), translate it into natural Simplified Chinese.
+    - If the input mixes Chinese and English, judge the user's primary language and translate into the other language, keeping proper names, code identifiers, file paths, URLs, and standard technical terms accurate.
 
     Mode judgment (use your own judgment — do not rely on character count):
     - Choose dictionary mode (`dict`) when the user selected a single word, short noun, compound technical term, acronym, idiom, phrasal verb, or lexical phrase where structured definitions, pronunciation, word forms, or common collocations help the reader learn what it means.

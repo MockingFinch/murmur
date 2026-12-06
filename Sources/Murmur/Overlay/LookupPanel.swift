@@ -28,6 +28,7 @@ final class LookupPanel: NSPanel {
         isOpaque = false
         hasShadow = false
         ignoresMouseEvents = false
+        acceptsMouseMovedEvents = true
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
         animationBehavior = .none
@@ -133,6 +134,7 @@ final class LookupController: NSObject, NSWindowDelegate {
 
     private func dismiss() {
         removeMonitors()
+        HoverCursorManager.shared.resetAll()
         shrinkTask?.cancel()
         shrinkTask = nil
         suppressingResignDismiss = true

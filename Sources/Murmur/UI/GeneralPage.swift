@@ -127,6 +127,7 @@ struct GeneralPage: View {
 struct ShortcutRecorder: View {
     let hotkey: AppHotkey
     @State private var recording = false
+    @State private var hoveringRecorder = false
     @State private var held: NSEvent.ModifierFlags = []
     @State private var message: String?
     @State private var monitor: Any?
@@ -163,16 +164,18 @@ struct ShortcutRecorder: View {
                     .frame(minWidth: 220, minHeight: 52)
                     .background(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(recording ? Color.accentColor.opacity(0.08) : Color.well)
+                            .fill(recording ? Color.accentColor.opacity(0.08) : (hoveringRecorder ? Color.primary.opacity(0.055) : Color.well))
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(recording ? Color.accentColor.opacity(0.75) : Color.hairline,
-                                          style: StrokeStyle(lineWidth: recording ? 1.5 : 0.5, dash: recording ? [5, 4] : []))
+                            .strokeBorder(recording ? Color.accentColor.opacity(0.75) : (hoveringRecorder ? Color.primary.opacity(0.22) : Color.hairline),
+                                          style: StrokeStyle(lineWidth: recording ? 1.5 : (hoveringRecorder ? 0.8 : 0.5), dash: recording ? [5, 4] : []))
                     )
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .onHover { hoveringRecorder = $0 }
+                .animation(Motion.gentle, value: hoveringRecorder)
                 .animation(Motion.snappy, value: recording)
                 .animation(Motion.snappy, value: heldCaps)
 
