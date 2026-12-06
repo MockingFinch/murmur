@@ -134,7 +134,7 @@ final class LookupController: NSObject, NSWindowDelegate {
 
     private func dismiss() {
         removeMonitors()
-        HoverCursorManager.shared.resetAll()
+        model.hover.reset()
         shrinkTask?.cancel()
         shrinkTask = nil
         suppressingResignDismiss = true
@@ -285,6 +285,7 @@ final class LookupController: NSObject, NSWindowDelegate {
     private func handleDrag(startOrigin: NSPoint, dx: CGFloat, dy: CGFloat) {
         if !userDragged, hypot(dx, dy) > 3 {
             userDragged = true
+            model.hover.updatePointer(nil)
             engine.pinFromDrag()
         }
         guard userDragged else { return }
@@ -326,17 +327,26 @@ final class LookupController: NSObject, NSWindowDelegate {
 
     private func installMonitors() {
         removeMonitors()
-        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .mouseMoved, .scrollWheel]) { [weak self] event in
             MainActor.assumeIsolated {
-                guard let self, self.model.isVisible, !self.model.pinned, !self.isComposingIME else { return }
+                guard let self, self.model.isVisible else { return }
+                if event.type == .mouseMoved || event.type == .scrollWheel {
+                    self.updateHoverFromScreenMouse()
+                    return
+                }
+                guard !self.model.pinned, !self.isComposingIME else { return }
                 let loc = NSEvent.mouseLocation
                 if !self.panel.frame.contains(loc) {
                     self.engine.dismiss()
                 }
             }
         }
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .mouseMoved, .scrollWheel]) { [weak self] event in
             guard let self, self.model.isVisible else { return event }
+            if event.type == .mouseMoved || event.type == .scrollWheel {
+                self.updateHoverFromScreenMouse()
+                return event
+            }
             if event.type == .keyDown {
                 guard self.panel.isKeyWindow else { return event }
                 if event.keyCode == 0x35 && !self.isComposingIME { // Esc inside scratchpad
@@ -357,6 +367,31 @@ final class LookupController: NSObject, NSWindowDelegate {
                 return nil
             }
             return event
+        }
+        updateHoverFromScreenMouse()
+    }
+
+    /// Converts the current screen mouse position into `LookupView`'s top-left
+    /// card coordinate space and updates the single active hover target.
+    private func updateHoverFromScreenMouse() {
+        guard model.isVisible, panel.isVisible else {
+            model.hover.updatePointer(nil)
+            return
+        }
+        let mouse = NSEvent.mouseLocation
+        let pad = Self.shadowPad
+        let w = currentCardSize.width
+        let h = currentCardSize.height
+        let cardLeftX = panel.frame.minX + (panel.frame.width - w) / 2
+        let cardBottomY = panel.frame.minY + (model.anchorBelow ? (panel.frame.height - pad.top - h) : pad.bottom)
+        let cardTopY = cardBottomY + h
+
+        let localX = mouse.x - cardLeftX
+        let localY = cardTopY - mouse.y
+        if localX >= 0, localX <= w, localY >= 0, localY <= h {
+            model.hover.updatePointer(CGPoint(x: localX, y: localY))
+        } else {
+            model.hover.updatePointer(nil)
         }
     }
 

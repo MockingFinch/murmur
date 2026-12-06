@@ -78,6 +78,8 @@ struct LookupView: View {
         LookupCardLayout(size: snapshot ? .zero : animatedSize, anchorTop: model.anchorBelow) {
             cardContents
                 .frame(width: cardWidth, alignment: .leading)
+                .coordinateSpace(name: LookupHoverCoordSpace.name)
+                .environment(model.hover)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
                     guard newSize.width > 0, newSize.height > 0 else { return }
                     onSizeChange?(newSize)
@@ -223,7 +225,7 @@ struct LookupView: View {
             }
             HStack(spacing: 6) {
                 if !model.history.isEmpty {
-                    HeaderIconButton(symbol: "chevron.left", help: "Back") {
+                    HeaderIconButton(id: "hdr-back", symbol: "chevron.left", help: "Back") {
                         engine?.goBack()
                     }
                     .transition(.scale(scale: 0.7).combined(with: .opacity))
@@ -239,12 +241,13 @@ struct LookupView: View {
                 Spacer(minLength: 8)
 
                 if !model.phase.isScratchpad {
-                    HeaderIconButton(symbol: "magnifyingglass", help: "Type another word or sentence") {
+                    HeaderIconButton(id: "hdr-search", symbol: "magnifyingglass", help: "Type another word or sentence") {
                         engine?.enterEditMode()
                     }
                 }
 
                 HeaderIconButton(
+                    id: "hdr-pin",
                     symbol: model.pinned ? "pin.fill" : "pin",
                     tint: model.pinned ? Self.teal : nil,
                     rotation: model.pinned ? 0 : 40,
@@ -253,7 +256,7 @@ struct LookupView: View {
                     engine?.togglePin()
                 }
 
-                HeaderIconButton(symbol: "xmark", help: "Close (Esc)") {
+                HeaderIconButton(id: "hdr-close", symbol: "xmark", help: "Close (Esc)") {
                     engine?.dismiss()
                 }
             }
@@ -287,6 +290,7 @@ struct LookupView: View {
                 let isSpeaking = player.activeID == speakID
 
                 FooterGhostButton(
+                    id: "ftr-listen",
                     symbol: isSpeaking ? "speaker.wave.2.fill" : "speaker.wave.2",
                     label: isSpeaking ? "Playing" : "Listen",
                     active: isSpeaking,
@@ -297,6 +301,7 @@ struct LookupView: View {
                 }
             } else {
                 FooterGhostButton(
+                    id: "ftr-copy-full",
                     symbol: fullCopied ? "checkmark" : "doc.on.clipboard",
                     label: fullCopied ? "Full copied" : "Copy full",
                     active: fullCopied,
@@ -331,14 +336,15 @@ struct LookupView: View {
 private struct ScratchpadBody: View {
     @Bindable var model: LookupModel
     var engine: LookupEngine?
+    @Environment(LookupHoverTracker.self) private var hover
     @FocusState private var focused: Bool
-    @State private var hoveringSubmit = false
 
     private var canSubmit: Bool {
         !model.scratchpadText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
+        let hoveringSubmit = hover.isHovered("scratchpad-submit")
         HStack(spacing: 10) {
             TextField("Type a word, term, or sentence…", text: $model.scratchpadText)
                 .textFieldStyle(.plain)
@@ -375,7 +381,7 @@ private struct ScratchpadBody: View {
             }
             .buttonStyle(LookupPressButtonStyle(scale: 0.93))
             .disabled(!canSubmit)
-            .alwaysHover(enabled: canSubmit) { hoveringSubmit = $0 }
+            .lookupHoverTarget("scratchpad-submit", zOrder: 2, enabled: canSubmit)
             .animation(.easeOut(duration: 0.14), value: hoveringSubmit)
             .help("Look up (Return)")
         }
@@ -540,8 +546,8 @@ private struct DictionaryBody: View {
                 if !entry.forms.isEmpty {
                     Rectangle().fill(.white.opacity(0.08)).frame(height: 0.5)
                     FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-                        ForEach(Array(entry.forms.enumerated()), id: \.offset) { _, form in
-                            FormChip(label: form.label, word: form.word) {
+                        ForEach(Array(entry.forms.enumerated()), id: \.offset) { index, form in
+                            FormChip(id: "form-\(index)", label: form.label, word: form.word) {
                                 engine?.drillDown(to: form.word)
                             }
                         }
@@ -556,6 +562,7 @@ private struct DictionaryBody: View {
                         ForEach(Array(entry.phrases.enumerated()), id: \.offset) { index, phrase in
                             let pid = "phrase-\(index)"
                             PhraseRow(
+                                id: pid,
                                 phrase: phrase,
                                 copied: model.copiedID == pid,
                                 onDrillDown: { engine?.drillDown(to: phrase.term) },
@@ -594,6 +601,7 @@ private struct DictionaryBody: View {
             if isChineseHeadword {
                 let id = "audio-zh"
                 PhoneticPill(
+                    id: id,
                     badge: entry.pinyin == nil ? "中文" : nil,
                     phonetic: entry.pinyin ?? "Pronounce",
                     playing: player.activeID == id,
@@ -605,6 +613,7 @@ private struct DictionaryBody: View {
                 let usID = "audio-us"
                 let ukID = "audio-uk"
                 PhoneticPill(
+                    id: usID,
                     badge: "US",
                     phonetic: entry.phoneticUS,
                     playing: player.activeID == usID,
@@ -617,6 +626,7 @@ private struct DictionaryBody: View {
                         ? entry.phoneticUK
                         : nil
                     PhoneticPill(
+                        id: ukID,
                         badge: "UK",
                         phonetic: ukLabel,
                         playing: player.activeID == ukID,
@@ -647,20 +657,21 @@ private struct SentenceBody: View {
     var engine: LookupEngine?
     let isStreaming: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hoveringSource = false
+    @Environment(LookupHoverTracker.self) private var hover
 
     private var canExpandSource: Bool {
         query.count > 42 || query.contains("\n")
     }
 
     var body: some View {
+        let hoveringSource = canExpandSource && hover.isHovered("sentence-source")
         VStack(alignment: .leading, spacing: 0) {
             // Subtle collapsible source strip (1 line by default so translation is hero).
             let stripContent = HStack(alignment: .top, spacing: 6) {
                 Text(model.sourceExpanded ? query : query.replacingOccurrences(of: "\n", with: " "))
                     .font(.system(size: 12))
                     .lineSpacing(2.5)
-                    .foregroundStyle(.white.opacity(hoveringSource && canExpandSource ? 0.74 : 0.48))
+                    .foregroundStyle(.white.opacity(hoveringSource ? 0.74 : 0.48))
                     .lineLimit(model.sourceExpanded ? 8 : 1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -675,7 +686,7 @@ private struct SentenceBody: View {
             .padding(.horizontal, 15)
             .padding(.top, 11)
             .padding(.bottom, 8)
-            .background(.white.opacity(hoveringSource && canExpandSource ? 0.045 : 0))
+            .background(.white.opacity(hoveringSource ? 0.045 : 0))
             .contentShape(Rectangle())
 
             if canExpandSource {
@@ -687,7 +698,7 @@ private struct SentenceBody: View {
                     stripContent
                 }
                 .buttonStyle(LookupPressButtonStyle(scale: 0.995))
-                .alwaysHover { hoveringSource = $0 }
+                .lookupHoverTarget("sentence-source", zOrder: 2)
                 .animation(.easeOut(duration: 0.14), value: hoveringSource)
                 .help(model.sourceExpanded ? "Collapse original text" : "Expand original text")
             } else {
@@ -729,9 +740,10 @@ private struct ErrorBody: View {
     let message: String
     let settingsPage: Page?
     var engine: LookupEngine?
-    @State private var hoveringAction = false
+    @Environment(LookupHoverTracker.self) private var hover
 
     var body: some View {
+        let hoveringAction = hover.isHovered("error-action")
         VStack(alignment: .leading, spacing: 11) {
             HStack(alignment: .top, spacing: 9) {
                 Image(systemName: "exclamationmark.triangle.fill")
@@ -765,7 +777,7 @@ private struct ErrorBody: View {
                             .overlay(Capsule().strokeBorder(.white.opacity(hoveringAction ? 0.35 : 0.12), lineWidth: 0.6))
                     }
                     .buttonStyle(LookupPressButtonStyle())
-                    .alwaysHover { hoveringAction = $0 }
+                    .lookupHoverTarget("error-action", zOrder: 2)
                     .animation(.easeOut(duration: 0.14), value: hoveringAction)
                 } else {
                     Button {
@@ -780,7 +792,7 @@ private struct ErrorBody: View {
                             .overlay(Capsule().strokeBorder(.white.opacity(hoveringAction ? 0.34 : 0.18), lineWidth: 0.6))
                     }
                     .buttonStyle(LookupPressButtonStyle())
-                    .alwaysHover { hoveringAction = $0 }
+                    .lookupHoverTarget("error-action", zOrder: 2)
                     .animation(.easeOut(duration: 0.14), value: hoveringAction)
                 }
                 Spacer(minLength: 0)
@@ -800,9 +812,10 @@ private struct PrimaryCopyButton: View {
     let help: String
     let action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hovering = false
+    @Environment(LookupHoverTracker.self) private var hover
 
     var body: some View {
+        let hovering = enabled && hover.isHovered("ftr-copy-primary")
         Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
@@ -843,7 +856,7 @@ private struct PrimaryCopyButton: View {
         }
         .buttonStyle(LookupPressButtonStyle())
         .disabled(!enabled)
-        .alwaysHover(enabled: enabled) { hovering = $0 }
+        .lookupHoverTarget("ftr-copy-primary", zOrder: 2, enabled: enabled)
         .animation(.easeOut(duration: 0.14), value: hovering)
         .animation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.28, dampingFraction: 0.8), value: copied)
         .help(help)
@@ -851,14 +864,16 @@ private struct PrimaryCopyButton: View {
 }
 
 private struct HeaderIconButton: View {
+    let id: String
     let symbol: String
     var tint: Color? = nil
     var rotation: Double = 0
     let help: String
     let action: () -> Void
-    @State private var hovering = false
+    @Environment(LookupHoverTracker.self) private var hover
 
     var body: some View {
+        let hovering = hover.isHovered(id)
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .semibold))
@@ -883,22 +898,24 @@ private struct HeaderIconButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(LookupPressButtonStyle(scale: 0.92))
-        .alwaysHover { hovering = $0 }
+        .lookupHoverTarget(id, zOrder: 2)
         .animation(.easeOut(duration: 0.14), value: hovering)
         .help(help)
     }
 }
 
 private struct FooterGhostButton: View {
+    let id: String
     let symbol: String
     let label: String
     let active: Bool
     let activeTint: Color
     var disabled = false
     let action: () -> Void
-    @State private var hovering = false
+    @Environment(LookupHoverTracker.self) private var hover
 
     var body: some View {
+        let hovering = !disabled && hover.isHovered(id)
         Button(action: action) {
             HStack(spacing: 4.5) {
                 Image(systemName: symbol)
@@ -919,14 +936,14 @@ private struct FooterGhostButton: View {
                 Capsule().fill(
                     active
                         ? activeTint.opacity(hovering ? 0.22 : 0.14)
-                        : .white.opacity(hovering && !disabled ? 0.13 : 0)
+                        : .white.opacity(hovering ? 0.13 : 0)
                 )
             )
             .overlay(
                 Capsule().strokeBorder(
                     active
                         ? activeTint.opacity(hovering ? 0.42 : 0.25)
-                        : .white.opacity(hovering && !disabled ? 0.20 : 0),
+                        : .white.opacity(hovering ? 0.20 : 0),
                     lineWidth: 0.5
                 )
             )
@@ -934,23 +951,25 @@ private struct FooterGhostButton: View {
         }
         .buttonStyle(LookupPressButtonStyle())
         .disabled(disabled)
-        .alwaysHover(enabled: !disabled) { hovering = $0 }
+        .lookupHoverTarget(id, zOrder: 2, enabled: !disabled)
         .animation(.easeOut(duration: 0.14), value: hovering)
         .animation(.easeOut(duration: 0.16), value: active)
     }
 }
 
 private struct PhoneticPill: View {
+    let id: String
     let badge: String?
     let phonetic: String?
     let playing: Bool
     let loading: Bool
     let action: () -> Void
-    @State private var hovering = false
+    @Environment(LookupHoverTracker.self) private var hover
 
     private static let teal = Color(hex: 0x3DD6C0)
 
     var body: some View {
+        let hovering = hover.isHovered(id)
         Button(action: action) {
             HStack(spacing: 5) {
                 if let badge {
@@ -990,7 +1009,7 @@ private struct PhoneticPill: View {
             .contentShape(Capsule())
         }
         .buttonStyle(LookupPressButtonStyle())
-        .alwaysHover { hovering = $0 }
+        .lookupHoverTarget(id, clippedToScroll: true)
         .animation(.easeOut(duration: 0.15), value: hovering)
         .animation(.easeOut(duration: 0.18), value: playing)
         .help("Play Youdao pronunciation")
@@ -1001,11 +1020,12 @@ private struct ContextSenseCard: View {
     let sense: LookupEntry.ContextSense
     let copied: Bool
     let action: () -> Void
-    @State private var hovering = false
+    @Environment(LookupHoverTracker.self) private var hover
 
     private static let teal = Color(hex: 0x3DD6C0)
 
     var body: some View {
+        let hovering = hover.isHovered("context-card")
         Button(action: action) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
@@ -1018,12 +1038,11 @@ private struct ContextSenseCard: View {
                         .tracking(0.6)
                         .foregroundStyle(copied ? Brand.mint : Self.teal)
                     Spacer(minLength: 4)
-                    if hovering || copied {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(copied ? Brand.mint : Self.teal.opacity(0.9))
-                            .contentTransition(.symbolEffect(.replace))
-                    }
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(copied ? Brand.mint : Self.teal.opacity(0.9))
+                        .contentTransition(.symbolEffect(.replace))
+                        .opacity(hovering || copied ? 1 : 0)
                 }
                 Text(sense.meaning)
                     .font(.system(size: 13.5, weight: .semibold))
@@ -1051,7 +1070,7 @@ private struct ContextSenseCard: View {
             .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
         .buttonStyle(LookupPressButtonStyle(scale: 0.985))
-        .alwaysHover { hovering = $0 }
+        .lookupHoverTarget("context-card", clippedToScroll: true)
         .animation(.easeOut(duration: 0.15), value: hovering)
         .animation(.easeOut(duration: 0.16), value: copied)
         .help("Click to copy contextual meaning")
@@ -1065,19 +1084,21 @@ private struct CopyableRow<Content: View>: View {
     var insetVertical: CGFloat = 4
     let action: () -> Void
     @ViewBuilder var content: Content
-    @State private var hovering = false
+    @Environment(LookupHoverTracker.self) private var hover
 
     var body: some View {
+        let targetID = "row-\(id)"
+        let hovering = hover.isHovered(targetID)
         Button(action: action) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 content
                 Spacer(minLength: 4)
-                if hovering || copied {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(copied ? Brand.mint : .white.opacity(0.62))
-                        .contentTransition(.symbolEffect(.replace))
-                }
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(copied ? Brand.mint : .white.opacity(0.62))
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 12)
+                    .opacity(hovering || copied ? 1 : 0)
             }
             .padding(.horizontal, insetHorizontal)
             .padding(.vertical, insetVertical)
@@ -1089,7 +1110,7 @@ private struct CopyableRow<Content: View>: View {
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(LookupPressButtonStyle(scale: 0.99))
-        .alwaysHover { hovering = $0 }
+        .lookupHoverTarget(targetID, clippedToScroll: true)
         .animation(.easeOut(duration: 0.14), value: hovering)
         .animation(.easeOut(duration: 0.16), value: copied)
         .help("Click to copy")
@@ -1097,12 +1118,14 @@ private struct CopyableRow<Content: View>: View {
 }
 
 private struct FormChip: View {
+    let id: String
     let label: String
     let word: String
     let action: () -> Void
-    @State private var hovering = false
+    @Environment(LookupHoverTracker.self) private var hover
 
     var body: some View {
+        let hovering = hover.isHovered(id)
         Button(action: action) {
             HStack(spacing: 4.5) {
                 Text(label)
@@ -1125,21 +1148,26 @@ private struct FormChip: View {
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(LookupPressButtonStyle())
-        .alwaysHover { hovering = $0 }
+        .lookupHoverTarget(id, clippedToScroll: true)
         .animation(.easeOut(duration: 0.13), value: hovering)
         .help("Look up “\(word)”")
     }
 }
 
 private struct PhraseRow: View {
+    let id: String
     let phrase: LookupEntry.Phrase
     let copied: Bool
     let onDrillDown: () -> Void
     let onCopy: () -> Void
-    @State private var hoveringRow = false
-    @State private var hoveringTerm = false
+    @Environment(LookupHoverTracker.self) private var hover
 
     var body: some View {
+        let termID = "\(id)-term"
+        let glossID = "\(id)-gloss"
+        let hoveringTerm = hover.isHovered(termID)
+        let hoveringGloss = hover.isHovered(glossID)
+
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Button(action: onDrillDown) {
                 Text(phrase.term)
@@ -1150,38 +1178,39 @@ private struct PhraseRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(LookupPressButtonStyle(scale: 0.98))
-            .alwaysHover { hoveringTerm = $0 }
+            .lookupHoverTarget(termID, clippedToScroll: true)
             .help("Look up “\(phrase.term)”")
 
             Button(action: onCopy) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(phrase.gloss)
                         .font(.system(size: 12.5))
-                        .foregroundStyle(.white.opacity(hoveringRow ? 0.90 : 0.76))
+                        .foregroundStyle(.white.opacity(hoveringGloss ? 0.92 : 0.76))
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 2)
-                    if hoveringRow || copied {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(copied ? Brand.mint : .white.opacity(0.62))
-                            .contentTransition(.symbolEffect(.replace))
-                    }
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(copied ? Brand.mint : .white.opacity(0.62))
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 12)
+                        .opacity(hoveringGloss || copied ? 1 : 0)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(LookupPressButtonStyle(scale: 0.99))
-            .alwaysHover { hoveringRow = $0 }
+            .lookupHoverTarget(glossID, clippedToScroll: true)
             .help("Copy “\(phrase.gloss)”")
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 3.5)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(copied ? Brand.mint.opacity(0.12) : .white.opacity(hoveringRow || hoveringTerm ? 0.08 : 0))
+                .fill(copied ? Brand.mint.opacity(0.12) : .white.opacity(hoveringGloss ? 0.08 : 0))
         )
         .padding(.horizontal, -6)
-        .animation(.easeOut(duration: 0.14), value: hoveringRow || hoveringTerm)
+        .animation(.easeOut(duration: 0.14), value: hoveringGloss)
+        .animation(.easeOut(duration: 0.14), value: hoveringTerm)
         .animation(.easeOut(duration: 0.16), value: copied)
     }
 }
@@ -1193,6 +1222,7 @@ private struct PhraseRow: View {
 private struct FadingScrollContainer<Content: View>: View {
     let maxHeight: CGFloat
     @ViewBuilder var content: Content
+    @Environment(LookupHoverTracker.self) private var hover
     @State private var contentHeight: CGFloat = 0
 
     private var overflowing: Bool { contentHeight > maxHeight + 1 }
@@ -1206,6 +1236,10 @@ private struct FadingScrollContainer<Content: View>: View {
         }
         .frame(height: contentHeight > 0 ? min(contentHeight, maxHeight) : nil)
         .scrollBounceBehavior(.basedOnSize)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(LookupHoverCoordSpace.name)) } action: { rect in
+            hover.setScrollViewport(rect)
+        }
+        .onDisappear { hover.setScrollViewport(nil) }
         .mask {
             if overflowing {
                 LinearGradient(
@@ -1410,35 +1444,10 @@ private struct WindowDragArea: NSViewRepresentable {
     }
 }
 
-// MARK: - Non-Activating Hover Tracking & Press Feedback
+// MARK: - Non-Activating Single-Target Hover & Press Feedback
 
-/// Reference-counted cursor manager so moving smoothly between adjacent hover
-/// controls never flickers, and dismissing the panel never strands a pointing hand.
-@MainActor
-final class HoverCursorManager {
-    static let shared = HoverCursorManager()
-    private var activeCount = 0
-
-    func enter() {
-        activeCount += 1
-        if activeCount == 1 {
-            NSCursor.pointingHand.set()
-        }
-    }
-
-    func exit() {
-        guard activeCount > 0 else { return }
-        activeCount -= 1
-        if activeCount == 0 {
-            NSCursor.arrow.set()
-        }
-    }
-
-    func resetAll() {
-        guard activeCount > 0 else { return }
-        activeCount = 0
-        NSCursor.arrow.set()
-    }
+private enum LookupHoverCoordSpace {
+    static let name = "lookup-card"
 }
 
 private struct LookupPressButtonStyle: ButtonStyle {
@@ -1452,107 +1461,51 @@ private struct LookupPressButtonStyle: ButtonStyle {
     }
 }
 
-private extension View {
-    /// Reliable hover tracking backed by AppKit `.activeAlways` tracking areas so
-    /// controls inside the non-activating `LookupPanel` highlight and show a
-    /// pointing hand even while another application is active in front.
-    func alwaysHover(enabled: Bool = true, pointingCursor: Bool = true, perform onChange: @escaping (Bool) -> Void) -> some View {
-        background(AlwaysHoverTrackView(enabled: enabled, pointingCursor: pointingCursor, onChange: onChange))
+private struct LookupHoverTargetModifier: ViewModifier {
+    let id: String
+    let clippedToScroll: Bool
+    let zOrder: Int
+    let enabled: Bool
+    let pointingCursor: Bool
+    @Environment(LookupHoverTracker.self) private var hover
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(LookupHoverCoordSpace.name)) } action: { rect in
+                hover.register(
+                    id: id,
+                    rect: rect,
+                    clippedToScroll: clippedToScroll,
+                    zOrder: zOrder,
+                    enabled: enabled,
+                    pointingCursor: pointingCursor
+                )
+            }
+            .onChange(of: enabled) { _, nowEnabled in
+                hover.setEnabled(id: id, enabled: nowEnabled)
+            }
+            .onDisappear {
+                hover.unregister(id: id)
+            }
     }
 }
 
-private struct AlwaysHoverTrackView: NSViewRepresentable {
-    let enabled: Bool
-    let pointingCursor: Bool
-    let onChange: (Bool) -> Void
-
-    func makeNSView(context: Context) -> TrackingNSView {
-        let view = TrackingNSView()
-        view.configure(enabled: enabled, pointingCursor: pointingCursor, onChange: onChange)
-        return view
-    }
-
-    func updateNSView(_ nsView: TrackingNSView, context: Context) {
-        nsView.configure(enabled: enabled, pointingCursor: pointingCursor, onChange: onChange)
-    }
-
-    final class TrackingNSView: NSView {
-        private var enabled = true
-        private var pointingCursor = true
-        private var onChange: ((Bool) -> Void)?
-        private var trackingArea: NSTrackingArea?
-        private var isInside = false
-        private var holdingCursor = false
-
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        func configure(enabled: Bool, pointingCursor: Bool, onChange: @escaping (Bool) -> Void) {
-            self.enabled = enabled
-            self.pointingCursor = pointingCursor
-            self.onChange = onChange
-            if !enabled && isInside {
-                setInside(false)
-            }
-        }
-
-        override func updateTrackingAreas() {
-            super.updateTrackingAreas()
-            if let trackingArea { removeTrackingArea(trackingArea) }
-            let area = NSTrackingArea(
-                rect: .zero,
-                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                owner: self,
-                userInfo: nil
+private extension View {
+    func lookupHoverTarget(
+        _ id: String,
+        clippedToScroll: Bool = false,
+        zOrder: Int = 1,
+        enabled: Bool = true,
+        pointingCursor: Bool = true
+    ) -> some View {
+        modifier(
+            LookupHoverTargetModifier(
+                id: id,
+                clippedToScroll: clippedToScroll,
+                zOrder: zOrder,
+                enabled: enabled,
+                pointingCursor: pointingCursor
             )
-            addTrackingArea(area)
-            trackingArea = area
-            syncInitialPointerState()
-        }
-
-        override func mouseEntered(with event: NSEvent) {
-            guard enabled else { return }
-            setInside(true)
-        }
-
-        override func mouseExited(with event: NSEvent) {
-            setInside(false)
-        }
-
-        override func viewWillMove(toWindow newWindow: NSWindow?) {
-            super.viewWillMove(toWindow: newWindow)
-            if newWindow == nil {
-                setInside(false)
-            }
-        }
-
-        private func syncInitialPointerState() {
-            guard enabled, let window, window.isVisible else {
-                if isInside { setInside(false) }
-                return
-            }
-            let pt = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-            let nowInside = !visibleRect.isEmpty && visibleRect.contains(pt)
-            if nowInside != isInside {
-                setInside(nowInside)
-            }
-        }
-
-        private func setInside(_ inside: Bool) {
-            guard inside != isInside else { return }
-            isInside = inside
-            if inside && pointingCursor {
-                if !holdingCursor {
-                    holdingCursor = true
-                    HoverCursorManager.shared.enter()
-                }
-            } else if holdingCursor {
-                holdingCursor = false
-                HoverCursorManager.shared.exit()
-            }
-            let callback = onChange
-            DispatchQueue.main.async {
-                callback?(inside)
-            }
-        }
+        )
     }
 }
