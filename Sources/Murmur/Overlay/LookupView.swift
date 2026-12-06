@@ -227,14 +227,14 @@ struct LookupView: View {
                         engine?.goBack()
                     }
                     .transition(.scale(scale: 0.7).combined(with: .opacity))
-                } else if model.phase.isStreamingOrLoading {
-                    Circle()
-                        .fill(Self.teal)
-                        .frame(width: 6, height: 6)
-                        .shadow(color: Self.teal.opacity(0.85), radius: 3)
-                        .padding(.leading, 4)
-                        .transition(.opacity)
                 }
+
+                Image(systemName: "translate")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(Brand.translate)
+                    .symbolEffect(.pulse, options: .repeating, isActive: model.phase.isStreamingOrLoading && !reduceMotion && !snapshot)
+                    .padding(.leading, model.history.isEmpty ? 3 : 0)
+                    .allowsHitTesting(false)
 
                 Spacer(minLength: 8)
 
@@ -339,11 +339,7 @@ private struct ScratchpadBody: View {
     }
 
     var body: some View {
-        HStack(spacing: 9) {
-            Image(systemName: "translate")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Brand.translate)
-
+        HStack(spacing: 10) {
             TextField("Type a word, term, or sentence…", text: $model.scratchpadText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 14, weight: .medium))
@@ -383,8 +379,8 @@ private struct ScratchpadBody: View {
             .animation(.easeOut(duration: 0.14), value: hoveringSubmit)
             .help("Look up (Return)")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 13)
+        .padding(.horizontal, 15)
+        .padding(.vertical, 12)
         .onAppear {
             DispatchQueue.main.async { focused = true }
         }
@@ -417,13 +413,7 @@ private struct LoadingBody: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 7) {
-                    Image(systemName: "translate")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Brand.translate)
-                        .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && !snapshot)
-                    LookupShimmerText(text: statusText, snapshot: snapshot)
-                }
+                LookupShimmerText(text: statusText, snapshot: snapshot)
 
                 // Subtle breathing skeleton lines hint at incoming content without jumping.
                 SkeletonBar(widthFraction: 0.88, snapshot: snapshot)
