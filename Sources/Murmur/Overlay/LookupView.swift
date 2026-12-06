@@ -10,17 +10,12 @@ struct LookupHostView: View {
     let engine: LookupEngine
     let onCardSizeChange: (CGSize) -> Void
     let onDragDelta: (NSPoint, CGFloat, CGFloat) -> Void
-    let onCardOutsideClick: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let pad = LookupController.shadowPad
         let alignment: Alignment = model.anchorBelow ? .top : .bottom
         ZStack(alignment: alignment) {
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture { onCardOutsideClick() }
-
             if model.isVisible {
                 LookupView(
                     model: model,

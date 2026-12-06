@@ -47,9 +47,12 @@ final class LookupController: NSObject, NSWindowDelegate {
     private let model: LookupModel
 
     private var globalMouseMonitor: Any?
-    private var localKeyMonitor: Any?
+    private var localMonitor: Any?
     private var hideTask: Task<Void, Never>?
     private var shrinkTask: Task<Void, Never>?
+    /// Guards against programmatic `resignKey()` calls (such as submitting from
+    /// scratchpad into a lookup) accidentally triggering outside-click dismissal.
+    private var suppressingResignDismiss = false
 
     /// Generous transparent pad around the visible glass card so `SoftShadow`
     /// never clips against the window edge.
@@ -76,8 +79,7 @@ final class LookupController: NSObject, NSWindowDelegate {
             model: model,
             engine: engine,
             onCardSizeChange: { [weak self] size in self?.handleCardSizeChange(size) },
-            onDragDelta: { [weak self] origin, dx, dy in self?.handleDrag(startOrigin: origin, dx: dx, dy: dy) },
-            onCardOutsideClick: { [weak self] in self?.handleOutsideClick() }
+            onDragDelta: { [weak self] origin, dx, dy in self?.handleDrag(startOrigin: origin, dx: dx, dy: dy) }
         )
         let host = NSHostingView(rootView: root)
         host.sizingOptions = []
@@ -133,8 +135,10 @@ final class LookupController: NSObject, NSWindowDelegate {
         removeMonitors()
         shrinkTask?.cancel()
         shrinkTask = nil
+        suppressingResignDismiss = true
         panel.allowsKeyFocus = false
         if panel.isKeyWindow { panel.resignKey() }
+        suppressingResignDismiss = false
 
         hideTask?.cancel()
         hideTask = Task { [weak self] in
@@ -150,7 +154,9 @@ final class LookupController: NSObject, NSWindowDelegate {
         if focus {
             panel.makeKeyAndOrderFront(nil)
         } else if panel.isKeyWindow {
+            suppressingResignDismiss = true
             panel.resignKey()
+            suppressingResignDismiss = false
         }
     }
 
@@ -298,21 +304,54 @@ final class LookupController: NSObject, NSWindowDelegate {
 
     // MARK: Dismissal Monitors
 
+    /// Visible glass card rectangle inside `panel`'s local coordinate space.
+    private var visibleCardRectInPanel: NSRect {
+        let pad = Self.shadowPad
+        let w = currentCardSize.width
+        let h = currentCardSize.height
+        let x = (panel.frame.width - w) / 2
+        let y: CGFloat = model.anchorBelow
+            ? (panel.frame.height - pad.top - h)
+            : pad.bottom
+        return NSRect(x: x, y: y, width: w, height: h).insetBy(dx: -2, dy: -2)
+    }
+
+    /// True while a Chinese/Japanese/Korean IME has uncommitted marked text in the scratchpad.
+    private var isComposingIME: Bool {
+        guard model.phase.isScratchpad, let textView = panel.firstResponder as? NSTextView else { return false }
+        return textView.hasMarkedText()
+    }
+
     private func installMonitors() {
         removeMonitors()
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.model.isVisible, !self.model.pinned else { return }
+                guard let self, self.model.isVisible, !self.model.pinned, !self.isComposingIME else { return }
                 let loc = NSEvent.mouseLocation
                 if !self.panel.frame.contains(loc) {
                     self.engine.dismiss()
                 }
             }
         }
-        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
-            guard let self, self.panel.isKeyWindow, self.model.isVisible else { return event }
-            if event.keyCode == 0x35 { // Esc inside scratchpad
-                self.engine.handleScratchpadEscape()
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self, self.model.isVisible else { return event }
+            if event.type == .keyDown {
+                guard self.panel.isKeyWindow else { return event }
+                if event.keyCode == 0x35 && !self.isComposingIME { // Esc inside scratchpad
+                    self.engine.handleScratchpadEscape()
+                    return nil
+                }
+                return event
+            }
+            // Local mouse click: dismiss unpinned popup if clicking another Murmur
+            // window (e.g. Settings) or clicking in the transparent shadow margin.
+            guard !self.model.pinned, !self.isComposingIME else { return event }
+            if event.window !== self.panel {
+                self.engine.dismiss()
+                return event
+            }
+            if !self.visibleCardRectInPanel.contains(event.locationInWindow) {
+                self.engine.dismiss()
                 return nil
             }
             return event
@@ -322,17 +361,16 @@ final class LookupController: NSObject, NSWindowDelegate {
     private func removeMonitors() {
         if let globalMouseMonitor { NSEvent.removeMonitor(globalMouseMonitor) }
         globalMouseMonitor = nil
-        if let localKeyMonitor { NSEvent.removeMonitor(localKeyMonitor) }
-        localKeyMonitor = nil
-    }
-
-    private func handleOutsideClick() {
-        guard model.isVisible, !model.pinned else { return }
-        engine.dismiss()
+        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+        localMonitor = nil
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        guard model.isVisible, model.phase.isScratchpad, !model.pinned else { return }
+        guard !suppressingResignDismiss,
+              model.isVisible,
+              model.phase.isScratchpad,
+              !model.pinned,
+              !isComposingIME else { return }
         engine.dismiss()
     }
 }

@@ -21,6 +21,8 @@ final class LookupEngine {
     private var work: Task<Void, Never>?
     private var copyFlashReset: Task<Void, Never>?
     private var autoDismissTask: Task<Void, Never>?
+    private var returnCopyEnableTask: Task<Void, Never>?
+    private var suppressReturnCopyUntil = Date.distantPast
     private var requestID = 0
     private var lastPress = Date.distantPast
     /// When `DictationEngine` is listening, it owns global `Esc`.
@@ -158,16 +160,21 @@ final class LookupEngine {
     func submitScratchpad() {
         let query = Self.normalizeQuery(model.scratchpadText)
         guard !query.isEmpty else { return }
+        // Guard against a fast cache hit registering Return quick-copy during the same Enter press.
+        suppressReturnCopyUntil = Date().addingTimeInterval(0.25)
         if !settings.polishReady {
             showSetupError(query: query, anchor: nil)
+            onFocusInput?(false)
             return
         }
         model.forcedDirection = nil
         model.surroundingContext = nil
         model.sourceExpanded = false
         model.copiedID = nil
-        onFocusInput?(false)
+        // Transition out of `.scratchpad` BEFORE releasing key focus so `windowDidResignKey`
+        // never mistakes a scratchpad submit for clicking away.
         startLookup(query: query, context: nil, forcedDirection: nil, anchor: nil)
+        onFocusInput?(false)
     }
 
     // MARK: In-card interactions
@@ -305,6 +312,8 @@ final class LookupEngine {
         cancelAutoDismiss()
         copyFlashReset?.cancel()
         copyFlashReset = nil
+        returnCopyEnableTask?.cancel()
+        returnCopyEnableTask = nil
         work?.cancel()
         work = nil
         PronunciationPlayer.shared.stop()
@@ -504,6 +513,10 @@ final class LookupEngine {
     func syncGlobalKeys() {
         let shouldCaptureEscape = model.isVisible && !model.pinned && !model.phase.isScratchpad && !dictationYielded
         let shouldCaptureReturn = shouldCaptureEscape && model.canQuickCopy
+        let remainingDelay = suppressReturnCopyUntil.timeIntervalSinceNow
+
+        returnCopyEnableTask?.cancel()
+        returnCopyEnableTask = nil
 
         if shouldCaptureEscape {
             if !Hotkeys.shared.isRegistered(.lookupEscape) {
@@ -516,7 +529,14 @@ final class LookupEngine {
         }
 
         if shouldCaptureReturn {
-            if !Hotkeys.shared.isRegistered(.lookupCopy) {
+            if remainingDelay > 0 {
+                Hotkeys.shared.unregister(.lookupCopy)
+                returnCopyEnableTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64((remainingDelay + 0.02) * 1_000_000_000))
+                    guard !Task.isCancelled else { return }
+                    self?.syncGlobalKeys()
+                }
+            } else if !Hotkeys.shared.isRegistered(.lookupCopy) {
                 Hotkeys.shared.register(.lookupCopy, Shortcut(keyCode: UInt32(kVK_Return), modifiers: 0)) { [weak self] in
                     self?.copyPrimary()
                 }
