@@ -112,6 +112,30 @@ final class OpenRouterNetworkTests: XCTestCase {
         XCTAssertFalse(request.contains("{language}"))
     }
 
+    func testQuickLookupStreamsTaggedResponseWithoutStrippingStructure() async throws {
+        let server = try FakeHTTPServer { _, _ in
+            [.write(FakeHTTPServer.head(200, "OK")),
+             .write(FakeHTTPServer.chunk("@mode: dict\n@dir: EN -> 中文\n@headword: swim\n@brief: 游泳\n")),
+             .write(FakeHTTPServer.chunk("@def: v. | 游泳；横渡\n", finish: "stop")),
+             .write("data: [DONE]\n\n")]
+        }
+        let events = Events()
+        let out = try await client(server).lookup(
+            model: "m",
+            info: nil,
+            instructions: LookupPrompt.defaultInstructions,
+            input: "swim",
+            context: "Let's go swim in the pool."
+        ) { events.add($0) }
+        let entry = LookupStreamParser.parse(out.text, query: "swim", isFinal: true)
+        XCTAssertEqual(entry?.mode, .dictionary)
+        XCTAssertEqual(entry?.brief, "游泳")
+        XCTAssertEqual(entry?.definitions, [.init(pos: "v.", meaning: "游泳；横渡")])
+        let request = server.allRequests[0]
+        XCTAssertTrue(request.contains("<context>"))
+        XCTAssertTrue(request.contains("Let's go swim in the pool."))
+    }
+
     func testEndpointParsing() {
         XCTAssertEqual(OpenRouterClient.endpoint(from: " https://openrouter.ai/api/v1/ ")?.absoluteString, "https://openrouter.ai/api/v1")
         XCTAssertEqual(OpenRouterClient.endpoint(from: "https://api.example.com/v1/chat/completions")?.absoluteString, "https://api.example.com/v1")

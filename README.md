@@ -71,6 +71,18 @@ English is the default target, and you can switch languages straight from the me
 
 <br>
 
+## Look up words and sentences without replacing them
+
+Highlight any Chinese or English word, technical term, idiom, or sentence anywhere on your Mac and press <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>E</kbd>. Murmur opens a non-activating Liquid Glass popup right beside your selection without touching the original text:
+
+- **Bidirectional Chinese ⇄ English:** Automatically translates Chinese to English and English (or other languages) to Simplified Chinese, with a one-click direction flip in the header.
+- **Adaptive Dictionary vs. Sentence layout:** Your model judges whether you selected a word/term/phrase or a full sentence. Words, idioms, and technical terms open in dictionary layout (core gloss, IPA or Pinyin with Youdao Dictionary US/UK/Mandarin pronunciation, part-of-speech definitions, inflections, and common collocations); full sentences stream cleanly as natural prose.
+- **Context-aware sense ranking:** When Accessibility exposes nearby text around a short selection, Murmur quietly passes ~120 characters of surrounding context so domain meanings (like `baked` in `baked PBR`) surface first under **In this context**. Nothing is ever saved to disk.
+- **Effortless quick copy, drill-down, and scratchpad:** Press <kbd>↩</kbd> or click **Copy** to copy the core meaning/translation (auto-dismissing when unpinned), click any individual definition or gloss to copy it, click word forms or phrases to drill down in place with a **Back** button, drag the popup anywhere to pin it, or press <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>E</kbd> with nothing selected to open a quick-type scratchpad.
+- **Standalone prompt:** Quick Lookup has its own independent editable prompt under **Translate → Quick Lookup**, separate from Polish and In-Place Translate.
+
+<br>
+
 ## Rewrite text you've already typed
 
 <p align="center">
@@ -169,11 +181,12 @@ After that, press <kbd>⌃</kbd> <kbd>X</kbd> anywhere and start talking.
 | Shortcut | Nothing selected | Text selected |
 |---|---|---|
 | <kbd>⌃</kbd> <kbd>X</kbd> | Dictate, polish, and paste | Rewrite the selection with your prompt |
-| <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>X</kbd> | Dictate, polish, translate, and paste | Translate the selection |
+| <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>X</kbd> | Dictate, polish, translate, and paste | Translate and replace the selection |
+| <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>E</kbd> | Open Quick Lookup scratchpad to type a query | Show non-destructive ZH ⇄ EN lookup popup beside the selection |
 
 - Tap to toggle for longer recordings, or hold the shortcut while speaking and release to stop immediately. Press the same shortcut again to finish, or press the other shortcut mid-dictation (or while polishing) to switch between Polish and Translate without losing what you've said.
-- Press <kbd>Esc</kbd> while recording to cancel and discard it (long recordings ask for a second <kbd>Esc</kbd> to prevent accidental loss). Once you've stopped talking, choose **Cancel** from the menu bar instead.
-- Both shortcuts can be remapped: <kbd>⌃</kbd> <kbd>X</kbd> on the **General** page, and <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>X</kbd> on the **Translate** page.
+- Press <kbd>Esc</kbd> while recording to cancel and discard it (long recordings ask for a second <kbd>Esc</kbd> to prevent accidental loss), or press <kbd>Esc</kbd> to close an unpinned Quick Lookup popup (<kbd>↩</kbd> quick-copies). Outside of those states, <kbd>Esc</kbd> and <kbd>↩</kbd> behave normally in your front app.
+- All three shortcuts can be remapped: <kbd>⌃</kbd> <kbd>X</kbd> on the **General** page, and <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>X</kbd> / <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>E</kbd> on the **Translate** page.
 - Single recordings run up to 15 minutes (the timer turns amber in the final minute, then finishes and pastes as usual).
 - **Left the mic on by accident?** After 2 minutes with no new words from Doubao, Murmur shows a brief countdown and stops listening automatically so it doesn't keep running up your API bill. You can adjust this timeout (or set it to Never) on the **Speech** page.
 

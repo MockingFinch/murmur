@@ -4,7 +4,13 @@ import SwiftUI
 
 @MainActor @Observable
 final class Navigator {
+    enum TranslateSection: String, CaseIterable, Identifiable {
+        case inPlace, lookup
+        var id: String { rawValue }
+    }
+
     var page: Page = .overview
+    var translateSection: TranslateSection = .inPlace
 }
 
 /// Permissions and shortcut status change outside the view; while the window
@@ -16,6 +22,7 @@ final class Readiness {
     private(set) var accessibility = Permissions.accessibility
     private(set) var dictateHotkeyOK = Permissions.assumeGranted || Hotkeys.shared.isRegistered(.toggle)
     private(set) var translateHotkeyOK = Permissions.assumeGranted || Hotkeys.shared.isRegistered(.translate)
+    private(set) var lookupHotkeyOK = Permissions.assumeGranted || Hotkeys.shared.isRegistered(.lookup)
     @ObservationIgnored private var timer: Timer?
 
     func refresh() {
@@ -23,6 +30,7 @@ final class Readiness {
         let ax = Permissions.accessibility
         let dictOK = Permissions.assumeGranted || Hotkeys.shared.isRegistered(.toggle)
         let transOK = Permissions.assumeGranted || Hotkeys.shared.isRegistered(.translate)
+        let lookOK = Permissions.assumeGranted || Hotkeys.shared.isRegistered(.lookup)
         if mic != microphone { microphone = mic }
         if ax != accessibility {
             accessibility = ax
@@ -30,6 +38,7 @@ final class Readiness {
         }
         if dictOK != dictateHotkeyOK { dictateHotkeyOK = dictOK }
         if transOK != translateHotkeyOK { translateHotkeyOK = transOK }
+        if lookOK != lookupHotkeyOK { lookupHotkeyOK = lookOK }
     }
 
     func watch(_ on: Bool) {
@@ -53,7 +62,7 @@ final class Readiness {
     var firstIncompletePage: Page {
         if !AppSettings.shared.speechReady { return .speech }
         if !micReady || !accessibility || !dictateHotkeyOK { return .general }
-        if !translateHotkeyOK { return .translate }
+        if !translateHotkeyOK || !lookupHotkeyOK { return .translate }
         return .overview
     }
 }
@@ -252,7 +261,7 @@ private struct Sidebar: View {
         switch page {
         case .overview, .polish: return false
         case .speech: return !settings.speechReady
-        case .translate: return !readiness.translateHotkeyOK
+        case .translate: return !readiness.translateHotkeyOK || !readiness.lookupHotkeyOK
         case .general: return !readiness.micReady || !readiness.accessibility || !readiness.dictateHotkeyOK
         }
     }

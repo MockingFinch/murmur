@@ -20,6 +20,8 @@ public struct Shortcut: Codable, Equatable, Hashable, Sendable {
     public static let `default` = Shortcut(keyCode: 0x07, modifiers: control)
     /// ⌃⌘X: dictate, polish and translate.
     public static let translateDefault = Shortcut(keyCode: 0x07, modifiers: control | command)
+    /// ⌃⌘E: quick lookup popup (non-destructive bilingual dictionary & translation).
+    public static let lookupDefault = Shortcut(keyCode: 0x0E, modifiers: control | command)
 
     public var hasModifier: Bool { modifiers & (Self.command | Self.option | Self.control) != 0 }
 

@@ -7,7 +7,7 @@ import MurmurCore
 /// front never sees it.
 @MainActor
 final class Hotkeys {
-    enum ID: UInt32 { case toggle = 1, translate = 2, cancel = 3 }
+    enum ID: UInt32 { case toggle = 1, translate = 2, cancel = 3, lookup = 4, lookupEscape = 5, lookupCopy = 6 }
 
     static let shared = Hotkeys()
 

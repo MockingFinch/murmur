@@ -12,6 +12,7 @@ struct OverviewPage: View {
     var body: some View {
         let summary = store.summary
         Hero(shortcut: settings.shortcut, translateShortcut: settings.translateShortcut,
+             lookupShortcut: settings.lookupShortcut,
              targetLanguage: TranslationLanguages.native(TranslatePrompt.language(settings.translateLanguage)))
 
         if !setupComplete {
@@ -152,6 +153,7 @@ struct OverviewPage: View {
 private struct Hero: View {
     let shortcut: Shortcut
     let translateShortcut: Shortcut
+    let lookupShortcut: Shortcut
     let targetLanguage: String
 
     var body: some View {
@@ -170,7 +172,7 @@ private struct Hero: View {
                         .font(.system(size: 21, weight: .bold))
                         .tracking(-0.3)
                         .foregroundStyle(.white)
-                    Text("Select text first and the same shortcut rewrites it with your prompt. Press \(translateShortcut.display) to translate into \(targetLanguage), or Esc while listening to cancel.")
+                    Text("Select text first to rewrite it, press \(translateShortcut.display) to translate into \(targetLanguage), or press \(lookupShortcut.display) to look up selected text in a popup.")
                         .font(.system(size: 12.5))
                         .foregroundStyle(.white.opacity(0.72))
                         .fixedSize(horizontal: false, vertical: true)

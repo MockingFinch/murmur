@@ -100,11 +100,11 @@ Demo scripts, mock app windows, and wallpapers live in `Sources/Murmur/App/Films
 
 ## Code layout
 
-- `Sources/MurmurCore`: Platform-agnostic core logic, including the Doubao binary codec and WebSocket session, reconnectable transcriber (`ResilientTranscriber`), local PCM storage (`RecordingStore`), quiet-timeout tracker (`SilenceWatch`), OpenAI-compatible streaming client (`OpenRouterClient`), polish/translate prompts, shortcut definitions, and usage math.
+- `Sources/MurmurCore`: Platform-agnostic core logic, including the Doubao binary codec and WebSocket session, reconnectable transcriber (`ResilientTranscriber`), local PCM storage (`RecordingStore`), quiet-timeout tracker (`SilenceWatch`), OpenAI-compatible streaming client (`OpenRouterClient`), polish/translate/lookup prompts and streaming parser (`LookupPrompt`, `LookupStreamParser`), shortcut definitions, and usage math.
 - `Sources/Murmur`: macOS app target:
-  - `Engine/`: Session orchestration (`DictationEngine`) and capsule view state (`HUDModel`).
-  - `System/`: Global hotkeys, `AVAudioEngine` capture, synthesized audio cues, permission checks, settings/key storage, and Accessibility/clipboard text bridging.
-  - `Overlay/`: Non-activating floating capsule (`HUDPanel`, `HUDView`, `Waveform`).
+  - `Engine/`: Dictation orchestration (`DictationEngine`, `HUDModel`) and independent Quick Lookup orchestration (`LookupEngine`, `LookupModel`).
+  - `System/`: Global hotkeys, `AVAudioEngine` capture, synthesized audio cues, Youdao pronunciation playback (`PronunciationPlayer`), permission checks, settings/key storage, and Accessibility/clipboard text bridging (including selection bounds and surrounding context).
+  - `Overlay/`: Non-activating floating dictation capsule (`HUDPanel`, `HUDView`, `Waveform`) and selection-anchored Quick Lookup popup (`LookupPanel`, `LookupView`).
   - `UI/`: Resizable SwiftUI settings window and pages.
   - `App/`: Menu bar controller, app lifecycle, and offscreen snapshot/film tools.
 

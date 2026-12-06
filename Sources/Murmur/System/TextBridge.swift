@@ -31,6 +31,19 @@ enum TextBridge {
         let source: Source
     }
 
+    /// Richer selection payload used by Quick Lookup (⌃⌘E): includes exact
+    /// screen coordinates (when exposed by Accessibility) and optional
+    /// surrounding context for context-aware sense ranking.
+    struct LookupSelection {
+        let text: String
+        /// Selection rect in AppKit screen coordinates (bottom-left origin), if available.
+        let bounds: NSRect?
+        /// Nearby surrounding text (~120 chars) for sense disambiguation, kept in memory only.
+        let surroundingContext: String?
+        /// Pointer location at trigger time, used when `bounds` is unavailable.
+        let mouseLocation: NSPoint
+    }
+
     enum PasteOutcome: Equatable {
         case pasted
         /// Not typed: left on the clipboard, for the reason given.
@@ -115,6 +128,119 @@ enum TextBridge {
         if IsSecureEventInputEnabled() { return nil }
         guard let copied = await copyProbe() else { return nil }
         return Selection(text: copied, pid: pid, element: element, source: .copyProbe)
+    }
+
+    /// Reads selected text for Quick Lookup (⌃⌘E), along with its on-screen
+    /// bounding rect (for anchoring the popup right beside the text) and
+    /// optional surrounding text (for context-aware dictionary ranking).
+    static func readLookupSelection(includeContext: Bool) async -> LookupSelection? {
+        let mouse = NSEvent.mouseLocation
+        guard AXIsProcessTrusted(),
+              let app = NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
+        let pid = app.processIdentifier
+        AccessibilityBooster.shared.boost(app)
+
+        let element = focusedElement(pid: pid)
+        if let element {
+            if isSecure(element) { return nil }
+            switch probe(element) {
+            case .text(let s):
+                let bounds = selectionAppKitBounds(element)
+                let ctx = includeContext ? surroundingContext(element, selectedText: s) : nil
+                return LookupSelection(text: s, bounds: bounds, surroundingContext: ctx, mouseLocation: mouse)
+            case .caret:
+                return nil
+            case .unknown:
+                break
+            }
+            if !allowsCopyProbe(element) { return nil }
+        }
+        if IsSecureEventInputEnabled() { return nil }
+        guard let copied = await copyProbe() else { return nil }
+        let bounds = element.flatMap { selectionAppKitBounds($0) }
+        let ctx = includeContext ? element.flatMap { surroundingContext($0, selectedText: copied) } : nil
+        return LookupSelection(text: copied, bounds: bounds, surroundingContext: ctx, mouseLocation: mouse)
+    }
+
+    /// Queries Accessibility for the screen rect of the active text selection,
+    /// converting from Quartz (top-left origin) to AppKit (bottom-left origin).
+    private static func selectionAppKitBounds(_ e: AXUIElement) -> NSRect? {
+        var quartz: CGRect?
+        if let range = selectedRange(e), range.length > 0 {
+            var r = range
+            if let value = AXValueCreate(.cfRange, &r) {
+                var out: CFTypeRef?
+                if AXUIElementCopyParameterizedAttributeValue(e, kAXBoundsForRangeParameterizedAttribute as CFString, value, &out) == .success,
+                   let out, CFGetTypeID(out) == AXValueGetTypeID() {
+                    var rect = CGRect.zero
+                    if AXValueGetValue(out as! AXValue, .cgRect, &rect) { quartz = rect }
+                }
+            }
+        }
+        if quartz == nil {
+            var marker: CFTypeRef?
+            if AXUIElementCopyAttributeValue(e, "AXSelectedTextMarkerRange" as CFString, &marker) == .success, let marker {
+                var out: CFTypeRef?
+                if AXUIElementCopyParameterizedAttributeValue(e, "AXBoundsForTextMarkerRange" as CFString, marker, &out) == .success,
+                   let out, CFGetTypeID(out) == AXValueGetTypeID() {
+                    var rect = CGRect.zero
+                    if AXValueGetValue(out as! AXValue, .cgRect, &rect) { quartz = rect }
+                }
+            }
+        }
+        guard let q = quartz,
+              q.width > 1, q.height > 1,
+              q.width < 4000, q.height < 4000,
+              let primary = NSScreen.screens.first else { return nil }
+        let appKit = NSRect(
+            x: q.origin.x,
+            y: primary.frame.maxY - q.maxY,
+            width: q.width,
+            height: q.height
+        )
+        // Guard against bogus offscreen/zero rects reported by some apps.
+        guard NSScreen.screens.contains(where: { !$0.frame.intersection(appKit).isEmpty }) else { return nil }
+        return appKit
+    }
+
+    /// Reads ~120 characters of surrounding text around a short selection when
+    /// Accessibility exposes the element's text value. Kept strictly in memory.
+    private static func surroundingContext(_ e: AXUIElement, selectedText: String) -> String? {
+        let trimmedSel = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSel.isEmpty, trimmedSel.count <= 160 else { return nil }
+        guard let full = stringAttribute(e, kAXValueAttribute), !full.isEmpty else { return nil }
+
+        let nsFull = full as NSString
+        let totalLen = nsFull.length
+        guard totalLen > trimmedSel.utf16.count + 4 else { return nil }
+
+        let targetRange: NSRange?
+        if let cfRange = selectedRange(e), cfRange.location >= 0, cfRange.length > 0,
+           cfRange.location + cfRange.length <= totalLen {
+            targetRange = NSRange(location: cfRange.location, length: cfRange.length)
+        } else if totalLen <= 4000 {
+            let first = nsFull.range(of: trimmedSel)
+            if first.location != NSNotFound {
+                let tailStart = first.location + first.length
+                let second = nsFull.range(of: trimmedSel, options: [], range: NSRange(location: tailStart, length: totalLen - tailStart))
+                targetRange = second.location == NSNotFound ? first : nil
+            } else {
+                targetRange = nil
+            }
+        } else {
+            targetRange = nil
+        }
+
+        guard let range = targetRange else { return nil }
+        let pad = 65
+        let start = max(0, range.location - pad)
+        let end = min(totalLen, range.location + range.length + pad)
+        let window = nsFull.substring(with: NSRange(location: start, length: end - start))
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard window.count > trimmedSel.count + 6 else { return nil }
+        return window
     }
 
     /// Whether `selection` is still what is selected, in the same app and

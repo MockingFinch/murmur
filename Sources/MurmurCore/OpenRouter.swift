@@ -379,8 +379,20 @@ public final class OpenRouterClient: Sendable {
         return try await answer(model: model, info: info, system: system, user: user, input: input, progress: progress)
     }
 
+    /// Runs a Quick Lookup (⌃⌘E) request using the standalone lookup prompt
+    /// and line-tagged streaming protocol, returning the raw cleaned stream.
+    public func lookup(model: String, info: OpenRouterModel?, instructions: String, input: String,
+                       context: String? = nil, forcedDirection: LookupDirection? = nil,
+                       progress: @escaping @Sendable (PolishProgress) -> Void) async throws -> PolishOutput {
+        let (system, user) = LookupPrompt.messages(instructions: instructions, input: input,
+                                                   context: context, forcedDirection: forcedDirection)
+        return try await answer(model: model, info: info, system: system, user: user, input: input,
+                                rawOutput: true, progress: progress)
+    }
+
     /// One complete answer to `system` and `user` about `input`.
     private func answer(model: String, info: OpenRouterModel?, system: String, user: String, input: String,
+                        rawOutput: Bool = false,
                         progress: @escaping @Sendable (PolishProgress) -> Void) async throws -> PolishOutput {
         let chars = input.count
         var reasoning = extras ? ReasoningSetting.least(for: info) : .omit
@@ -401,8 +413,9 @@ public final class OpenRouterClient: Sendable {
                 let remaining = deadline.timeIntervalSinceNow
                 guard remaining > 1 else { throw PolishFailure.overall(tuning.timeout) }
                 let (raw, served) = try await streamOnce(body: body, budget: remaining, total: tuning.timeout, progress: progress)
-                let text = PolishPrompt.clean(raw, input: input)
-                if text.isEmpty, TextMetrics.visibleCharacters(input) > 8 {
+                let text = rawOutput ? LookupPrompt.cleanStream(raw) : PolishPrompt.clean(raw, input: input)
+                if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   rawOutput || TextMetrics.visibleCharacters(input) > 8 {
                     throw PolishFailure(.empty, "The model returned nothing.", retryable: true)
                 }
                 return PolishOutput(text: text, attempts: attempt, servedBy: served)

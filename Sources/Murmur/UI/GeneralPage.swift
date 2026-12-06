@@ -22,7 +22,27 @@ struct GeneralPage: View {
                            detail: "Translates speech or selected text into \(TranslationLanguages.native(TranslatePrompt.language(settings.translateLanguage))).") {
                     HStack(spacing: 10) {
                         KeyCaps(caps: settings.translateShortcut.caps, size: 22)
-                        Button("Change…") { withAnimation(Motion.snappy) { navigator.page = .translate } }
+                        Button("Change…") {
+                            withAnimation(Motion.snappy) {
+                                navigator.translateSection = .inPlace
+                                navigator.page = .translate
+                            }
+                        }
+                            .buttonStyle(.link)
+                            .font(.system(size: 12))
+                    }
+                }
+                RowDivider()
+                SettingRow(title: "Quick lookup",
+                           detail: "Shows a Chinese ⇄ English dictionary or translation popup without replacing text.") {
+                    HStack(spacing: 10) {
+                        KeyCaps(caps: settings.lookupShortcut.caps, size: 22)
+                        Button("Change…") {
+                            withAnimation(Motion.snappy) {
+                                navigator.translateSection = .lookup
+                                navigator.page = .translate
+                            }
+                        }
                             .buttonStyle(.link)
                             .font(.system(size: 12))
                     }
@@ -177,14 +197,20 @@ struct ShortcutRecorder: View {
             }
 
             HStack(spacing: 16) {
-                if hotkey == .dictate {
+                switch hotkey {
+                case .dictate:
                     Hint(caps: hotkey.shortcut.caps, text: "tap to toggle · hold to talk")
                     Hint(symbol: "text.cursor", text: "select text to refine")
-                } else {
+                    Hint(caps: ["Esc"], text: "cancel")
+                case .translate:
                     Hint(caps: hotkey.shortcut.caps, text: "tap to toggle · hold to translate")
-                    Hint(symbol: "text.cursor", text: "select text to translate")
+                    Hint(symbol: "text.cursor", text: "select text to replace")
+                    Hint(caps: ["Esc"], text: "cancel")
+                case .lookup:
+                    Hint(symbol: "text.cursor", text: "select text to look up · or type directly")
+                    Hint(caps: ["↩"], text: "copy")
+                    Hint(caps: ["Esc"], text: "close")
                 }
-                Hint(caps: ["Esc"], text: "cancel")
             }
             .padding(.top, 2)
         }
@@ -259,8 +285,8 @@ struct ShortcutRecorder: View {
             Self.reinstall()
             Readiness.shared.refresh()
         }
-        if candidate == hotkey.other.shortcut {
-            message = "\(candidate.display) is already your \(hotkey.other.role) shortcut. Try another."
+        if let clash = hotkey.others.first(where: { $0.shortcut == candidate }) {
+            message = "\(candidate.display) is already your \(clash.role) shortcut. Try another."
             return
         }
         if hotkey.install(candidate) {

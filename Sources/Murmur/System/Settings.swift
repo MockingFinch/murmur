@@ -65,9 +65,14 @@ final class AppSettings {
 
     var shortcut: Shortcut { didSet { store(shortcut, "shortcut") } }
     var translateShortcut: Shortcut { didSet { store(translateShortcut, "translate.shortcut") } }
+    var lookupShortcut: Shortcut { didSet { store(lookupShortcut, "lookup.shortcut") } }
     /// The language translations go into, as the model is told it.
     var translateLanguage: String { didSet { defaults.set(translateLanguage, forKey: "translate.language") } }
     var translatePrompt: String { didSet { defaults.set(translatePrompt, forKey: "translate.prompt") } }
+    /// Standalone prompt for Quick Lookup (⌃⌘E), independent from Polish and Translate.
+    var lookupPrompt: String { didSet { defaults.set(lookupPrompt, forKey: "lookup.prompt") } }
+    /// Whether Quick Lookup quietly sends nearby surrounding text on short selections to rank domain meanings first.
+    var lookupUseContext: Bool { didSet { defaults.set(lookupUseContext, forKey: "lookup.useContext") } }
     var doubaoAuth: DoubaoAuth { didSet { defaults.set(doubaoAuth.rawValue, forKey: "doubao.auth") } }
     var doubaoAppID: String { didSet { defaults.set(doubaoAppID, forKey: "doubao.appID") } }
     var doubaoResource: String { didSet { defaults.set(doubaoResource, forKey: "doubao.resource") } }
@@ -97,8 +102,12 @@ final class AppSettings {
         shortcut = (defaults.data(forKey: "shortcut")).flatMap { try? JSONDecoder().decode(Shortcut.self, from: $0) } ?? .default
         translateShortcut = (defaults.data(forKey: "translate.shortcut")).flatMap { try? JSONDecoder().decode(Shortcut.self, from: $0) }
             ?? .translateDefault
+        lookupShortcut = (defaults.data(forKey: "lookup.shortcut")).flatMap { try? JSONDecoder().decode(Shortcut.self, from: $0) }
+            ?? .lookupDefault
         translateLanguage = defaults.string(forKey: "translate.language") ?? TranslatePrompt.defaultLanguage
         translatePrompt = defaults.string(forKey: "translate.prompt") ?? TranslatePrompt.defaultInstructions
+        lookupPrompt = defaults.string(forKey: "lookup.prompt") ?? LookupPrompt.defaultInstructions
+        lookupUseContext = defaults.object(forKey: "lookup.useContext") as? Bool ?? true
         doubaoAuth = DoubaoAuth(rawValue: defaults.string(forKey: "doubao.auth") ?? "") ?? .apiKey
         doubaoAppID = defaults.string(forKey: "doubao.appID") ?? ""
         let savedResource = defaults.string(forKey: "doubao.resource")

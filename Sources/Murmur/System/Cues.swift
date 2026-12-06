@@ -15,7 +15,7 @@ import AppKit
 /// - `problem`: calm low double tap (E4 → B3)
 @MainActor
 enum Cue {
-    case start, stop, switchToTranslate, switchToPolish, stage, done, doneBig, cancel, problem
+    case start, stop, switchToTranslate, switchToPolish, stage, done, doneBig, cancel, problem, copy
 
     private static var cache: [String: NSSound] = [:]
 
@@ -42,6 +42,7 @@ enum Cue {
         case .doneBig: return 0.22
         case .cancel: return 0.18
         case .problem: return 0.22
+        case .copy: return 0.13
         }
     }
 
@@ -110,6 +111,11 @@ enum Cue {
             return synth([
                 Note(at: 0.000, freq: 329.63, length: 0.115, amp: 0.44),
                 Note(at: 0.115, freq: 246.94, length: 0.175, amp: 0.46),
+            ])
+        case .copy:
+            // Crisp, feather-soft C5 wooden tap on Quick Lookup copy
+            return synth([
+                Note(at: 0.000, freq: 523.25, length: 0.105, amp: 0.36, attack: 0.012),
             ])
         }
     }

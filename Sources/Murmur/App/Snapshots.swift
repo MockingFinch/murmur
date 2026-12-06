@@ -125,6 +125,118 @@ enum Snapshots {
                        to: dir.appendingPathComponent("page-\(page.rawValue)-\(dark ? "dark" : "light").png"))
             }
         }
+        if only.map({ "page-translate-lookup".contains($0) }) ?? true {
+            for dark in [false, true] {
+                let navigator = Navigator()
+                navigator.page = .translate
+                navigator.translateSection = .lookup
+                let view = RootView().environment(navigator).background(Color(nsColor: .windowBackgroundColor))
+                render(view, size: NSSize(width: 920, height: 1100), dark: dark,
+                       to: dir.appendingPathComponent("page-translate-lookup-\(dark ? "dark" : "light").png"))
+            }
+        }
+
+        let lookupStates: [(String, NSSize, (LookupModel) -> Void)] = [
+            ("dict-en", NSSize(width: 440, height: 540), { m in
+                m.isVisible = true
+                m.phase = .ready(query: "swim", entry: LookupEntry(
+                    mode: .dictionary,
+                    direction: .enToZh,
+                    headword: "swim",
+                    brief: "游泳",
+                    phoneticUS: "/swɪm/",
+                    phoneticUK: "/swɪm/",
+                    definitions: [
+                        .init(pos: "v.", meaning: "游泳；横渡；游（某一泳姿）；浸，泡；漂浮；眩晕"),
+                        .init(pos: "n.", meaning: "游泳；（河流中）适合钓鱼的静止深水处，深潭；潮流"),
+                        .init(pos: "adj.", meaning: "游泳时穿戴的"),
+                    ],
+                    forms: [
+                        .init(label: "复数", word: "swims"),
+                        .init(label: "第三人称单数", word: "swims"),
+                        .init(label: "现在分词", word: "swimming"),
+                        .init(label: "过去式", word: "swam"),
+                        .init(label: "过去分词", word: "swum"),
+                    ],
+                    phrases: [
+                        .init(term: "swim cap", gloss: "泳帽"),
+                        .init(term: "teach fish to swim", gloss: "班门弄斧"),
+                        .init(term: "in the swim", gloss: "了解情况；赶上潮流"),
+                    ]
+                ))
+            }),
+            ("dict-context", NSSize(width: 440, height: 480), { m in
+                m.isVisible = true
+                m.phase = .ready(query: "baked", entry: LookupEntry(
+                    mode: .dictionary,
+                    direction: .enToZh,
+                    headword: "baked",
+                    brief: "烘烤的；烘焙的",
+                    phoneticUS: "/beɪkt/",
+                    phoneticUK: "/beɪkt/",
+                    tags: ["Graphics", "3D"],
+                    contextSense: .init(
+                        meaning: "烘焙的；预计算的",
+                        note: "图形学中指将光照、阴影或法线信息提前计算并写入贴图，以降低实时渲染开销。"
+                    ),
+                    definitions: [
+                        .init(pos: "adj.", meaning: "烘焙的；烤干的；烧制的"),
+                        .init(pos: "v.", meaning: "烘烤；烘焙（bake 的过去式和过去分词）"),
+                    ],
+                    phrases: [
+                        .init(term: "baked lighting", gloss: "烘焙光照"),
+                        .init(term: "baked normal map", gloss: "烘焙法线贴图"),
+                    ]
+                ))
+            }),
+            ("dict-zh", NSSize(width: 440, height: 420), { m in
+                m.isVisible = true
+                m.pinned = true
+                m.phase = .ready(query: "幂等性", entry: LookupEntry(
+                    mode: .dictionary,
+                    direction: .zhToEn,
+                    headword: "幂等性",
+                    brief: "idempotency / idempotence",
+                    pinyin: "mì děng xìng",
+                    tags: ["CS", "API"],
+                    definitions: [
+                        .init(pos: "n.", meaning: "The property of an operation that yields the same result whether applied once or multiple times."),
+                        .init(pos: "API", meaning: "Safe to retry a request without causing duplicate side effects."),
+                    ],
+                    phrases: [
+                        .init(term: "idempotent request", gloss: "幂等请求"),
+                        .init(term: "ensure idempotency", gloss: "保证幂等性"),
+                    ]
+                ))
+            }),
+            ("sentence", NSSize(width: 470, height: 240), { m in
+                m.isVisible = true
+                m.phase = .ready(query: "我们一起去游泳", entry: LookupEntry(
+                    mode: .sentence,
+                    direction: .zhToEn,
+                    translation: "Let's go swimming together."
+                ))
+            }),
+            ("loading", NSSize(width: 440, height: 220), { m in
+                m.isVisible = true
+                m.phase = .loading(query: "RNM micro-normals", direction: .enToZh, thinking: false, retry: 0)
+            }),
+            ("scratchpad", NSSize(width: 440, height: 180), { m in
+                m.isVisible = true
+                m.phase = .scratchpad
+                m.scratchpadText = "ephemeral"
+            }),
+        ]
+
+        for (name, size, setUp) in lookupStates where only.map({ "lookup-\(name)".contains($0) }) ?? true {
+            let model = LookupModel()
+            setUp(model)
+            let view = ZStack {
+                LinearGradient(colors: [Color(hex: 0x9FB6D6), Color(hex: 0xE8D9C9)], startPoint: .top, endPoint: .bottom)
+                LookupView(model: model, snapshot: true)
+            }
+            render(view, size: size, dark: true, to: dir.appendingPathComponent("lookup-\(name).png"))
+        }
     }
 
     /// One window, pages switched the way the sidebar rows switch them: each

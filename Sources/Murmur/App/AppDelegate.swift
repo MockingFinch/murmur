@@ -3,35 +3,77 @@ import Carbon.HIToolbox
 import MurmurCore
 import SwiftUI
 
-/// Murmur's two global shortcuts: one dictates, one dictates and
-/// translates. Each is installed, or set aside while it's re-recorded.
+/// Murmur's three global shortcuts: dictate/refine, dictate/replace-translate,
+/// and quick lookup popup. Each is installed, or set aside while re-recorded.
 @MainActor
 enum AppHotkey: CaseIterable {
-    case dictate, translate
+    case dictate, translate, lookup
 
-    var id: Hotkeys.ID { self == .dictate ? .toggle : .translate }
-    var intent: DictationEngine.Intent { self == .dictate ? .dictate : .translate }
-    var defaultShortcut: Shortcut { self == .dictate ? .default : .translateDefault }
-    /// What the other shortcut is for, to explain a clash.
-    var role: String { self == .dictate ? "dictation" : "translation" }
-
-    var shortcut: Shortcut {
-        get { self == .dictate ? AppSettings.shared.shortcut : AppSettings.shared.translateShortcut }
-        nonmutating set {
-            if self == .dictate { AppSettings.shared.shortcut = newValue } else { AppSettings.shared.translateShortcut = newValue }
+    var id: Hotkeys.ID {
+        switch self {
+        case .dictate: return .toggle
+        case .translate: return .translate
+        case .lookup: return .lookup
         }
     }
 
-    var other: AppHotkey { self == .dictate ? .translate : .dictate }
+    var defaultShortcut: Shortcut {
+        switch self {
+        case .dictate: return .default
+        case .translate: return .translateDefault
+        case .lookup: return .lookupDefault
+        }
+    }
+
+    /// What the shortcut is for, to explain a clash.
+    var role: String {
+        switch self {
+        case .dictate: return "dictation"
+        case .translate: return "translation"
+        case .lookup: return "quick lookup"
+        }
+    }
+
+    var shortcut: Shortcut {
+        get {
+            switch self {
+            case .dictate: return AppSettings.shared.shortcut
+            case .translate: return AppSettings.shared.translateShortcut
+            case .lookup: return AppSettings.shared.lookupShortcut
+            }
+        }
+        nonmutating set {
+            switch self {
+            case .dictate: AppSettings.shared.shortcut = newValue
+            case .translate: AppSettings.shared.translateShortcut = newValue
+            case .lookup: AppSettings.shared.lookupShortcut = newValue
+            }
+        }
+    }
+
+    var others: [AppHotkey] { Self.allCases.filter { $0 != self } }
 
     @discardableResult
     func install(_ shortcut: Shortcut) -> Bool {
-        let intent = self.intent
-        return Hotkeys.shared.register(
-            id, shortcut,
-            onRelease: { DictationEngine.shared.release(intent) },
-            action: { DictationEngine.shared.press(intent) }
-        )
+        switch self {
+        case .dictate:
+            return Hotkeys.shared.register(
+                id, shortcut,
+                onRelease: { DictationEngine.shared.release(.dictate) },
+                action: { DictationEngine.shared.press(.dictate) }
+            )
+        case .translate:
+            return Hotkeys.shared.register(
+                id, shortcut,
+                onRelease: { DictationEngine.shared.release(.translate) },
+                action: { DictationEngine.shared.press(.translate) }
+            )
+        case .lookup:
+            return Hotkeys.shared.register(
+                id, shortcut,
+                action: { LookupEngine.shared.pressShortcut() }
+            )
+        }
     }
 
     func suspend() { Hotkeys.shared.unregister(id) }
@@ -40,8 +82,10 @@ enum AppHotkey: CaseIterable {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let engine = DictationEngine.shared
+    private let lookupEngine = LookupEngine.shared
     private let settings = AppSettings.shared
     private var hud: HUDController?
+    private var lookup: LookupController?
     private var statusItem: NSStatusItem?
     private var window: SettingsWindowController?
 
@@ -50,21 +94,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.mainMenu = MainMenu.make(target: self)
 
         hud = HUDController(model: engine.hud)
+        lookup = LookupController(engine: lookupEngine)
         setUpStatusItem()
         AccessibilityBooster.shared.start()
         if settings.llmUsesOpenRouter { ModelCatalog.shared.refresh() }
 
         engine.openSettings = { [weak self] page in self?.showSettings(page) }
+        lookupEngine.openSettings = { [weak self] page in self?.showSettings(page) }
         engine.onStateChange = { [weak self] state in self?.reflect(state) }
         engine.onInventoryChange = { [weak self] in self?.updateStatusIcon() }
 
         let dictates = AppHotkey.dictate.install(settings.shortcut)
         let translates = AppHotkey.translate.install(settings.translateShortcut)
+        let looksUp = AppHotkey.lookup.install(settings.lookupShortcut)
         let ready = settings.speechReady && Permissions.microphone == .authorized && Permissions.accessibility
         if !dictates {
             showSettings(.general)
         } else if !translates {
-            showSettings(.translate)
+            showSettings(.translate, translateSection: .inPlace)
+        } else if !looksUp {
+            showSettings(.translate, translateSection: .lookup)
         } else if !ready {
             showSettings(.overview)
         }
@@ -88,9 +137,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func openSettings(_ sender: Any?) { showSettings(nil) }
 
-    func showSettings(_ page: Page?) {
+    func showSettings(_ page: Page?, translateSection: Navigator.TranslateSection? = nil) {
         if window == nil { window = SettingsWindowController() }
-        window?.show(page)
+        window?.show(page, translateSection: translateSection)
     }
 
     // MARK: Menu bar
@@ -119,14 +168,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func reflect(_ state: DictationEngine.State) {
         updateStatusIcon()
 
-        // Reserve Escape only while the recording can still be discarded.
+        // Reserve Escape for dictation while listening, yielding any unpinned Quick Lookup Escape.
         if state == .listening {
+            lookupEngine.setDictationListening(true)
             Hotkeys.shared.register(.cancel, Shortcut(keyCode: UInt32(kVK_Escape), modifiers: 0)) { [weak self] in
                 guard let self, self.engine.state == .listening else { return }
                 self.engine.pressEscape()
             }
         } else {
             Hotkeys.shared.unregister(.cancel)
+            lookupEngine.setDictationListening(false)
         }
     }
 
@@ -197,6 +248,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             translate.isEnabled = idle
             menu.addItem(translate)
         }
+        let quickLookup = NSMenuItem(title: "Quick Lookup…", action: #selector(quickLookupFromMenu), keyEquivalent: "")
+        quickLookup.target = self
+        quickLookup.image = NSImage(systemSymbolName: "text.magnifyingglass", accessibilityDescription: nil)
+        quickLookup.toolTip = "Look up selected text or type a query (\(settings.lookupShortcut.display))"
+        menu.addItem(quickLookup)
+
         if engine.state != .idle {
             let cancel = NSMenuItem(title: "Cancel", action: #selector(cancelFromMenu), keyEquivalent: "")
             cancel.target = self
@@ -206,7 +263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Quick target-language switcher so users don't have to open Settings to flip languages.
         menu.addItem(makeLanguageMenuItem(current: targetLang))
 
-        let shortcuts = NSMenuItem(title: "\(settings.shortcut.display) dictate · \(settings.translateShortcut.display) translate",
+        let shortcuts = NSMenuItem(title: "\(settings.shortcut.display) dictate · \(settings.translateShortcut.display) translate · \(settings.lookupShortcut.display) look up",
                                    action: nil, keyEquivalent: "")
         shortcuts.isEnabled = false
         menu.addItem(shortcuts)
@@ -294,7 +351,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if Permissions.microphone != .authorized || !Permissions.accessibility || !Hotkeys.shared.isRegistered(.toggle) {
             showSettings(.general)
         } else if !Hotkeys.shared.isRegistered(.translate) {
-            showSettings(.translate)
+            showSettings(.translate, translateSection: .inPlace)
+        } else if !Hotkeys.shared.isRegistered(.lookup) {
+            showSettings(.translate, translateSection: .lookup)
         } else {
             showSettings(.overview)
         }
@@ -328,6 +387,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func dictateFromMenu() { pressFromMenu(.dictate) }
 
     @objc private func translateFromMenu() { pressFromMenu(.translate) }
+
+    @objc private func quickLookupFromMenu() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { LookupEngine.shared.pressShortcut() }
+    }
 
     @objc private func stopFromMenu() {
         // Let the menu close and the previous app regain focus first.
@@ -505,7 +568,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if !window.setFrameUsingName("MurmurSettings") { window.center() }
     }
 
-    func show(_ page: Page?) {
+    func show(_ page: Page?, translateSection: Navigator.TranslateSection? = nil) {
+        if let translateSection { navigator.translateSection = translateSection }
         if let page { navigator.page = page }
         NSApp.setActivationPolicy(.regular)
         window.makeKeyAndOrderFront(nil)

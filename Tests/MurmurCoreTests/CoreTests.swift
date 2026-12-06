@@ -222,8 +222,103 @@ final class StatsTests: XCTestCase {
 
     func testShortcutDisplay() {
         XCTAssertEqual(Shortcut.default.display, "⌃X")
+        XCTAssertEqual(Shortcut.translateDefault.display, "⌃⌘X")
+        XCTAssertEqual(Shortcut.lookupDefault.display, "⌃⌘E")
         XCTAssertEqual(Shortcut(keyCode: 0x31, modifiers: Shortcut.option | Shortcut.command).caps, ["⌥", "⌘", "Space"])
         XCTAssertFalse(Shortcut(keyCode: 0x07, modifiers: Shortcut.shift).isValid)
         XCTAssertTrue(Shortcut(keyCode: 0x60, modifiers: 0).isValid)
+    }
+}
+
+final class LookupTests: XCTestCase {
+    func testOptimisticDirectionDetection() {
+        XCTAssertEqual(LookupDirection.optimisticGuess(for: "swim"), .enToZh)
+        XCTAssertEqual(LookupDirection.optimisticGuess(for: "RNM micro-normals"), .enToZh)
+        XCTAssertEqual(LookupDirection.optimisticGuess(for: "我们一起去游泳"), .zhToEn)
+        XCTAssertEqual(LookupDirection.optimisticGuess(for: "这个 API 的幂等性需要重新设计"), .zhToEn)
+        XCTAssertEqual(LookupDirection.enToZh.flipped, .zhToEn)
+        XCTAssertEqual(LookupDirection.zhToEn.flipped, .enToZh)
+    }
+
+    func testStandalonePromptAndContextFraming() {
+        let m = LookupPrompt.messages(
+            instructions: LookupPrompt.defaultInstructions,
+            input: "baked",
+            context: "baked PBR + RNM micro-normals",
+            forcedDirection: nil
+        )
+        XCTAssertTrue(m.system.contains("@mode: dict"))
+        XCTAssertTrue(m.system.contains("@mode: text"))
+        XCTAssertEqual(m.user, "<text>\nbaked\n</text>\n<context>\nbaked PBR + RNM micro-normals\n</context>")
+
+        let flipped = LookupPrompt.messages(
+            instructions: "Custom standalone rules.",
+            input: "API 幂等",
+            context: nil,
+            forcedDirection: .enToZh
+        )
+        XCTAssertTrue(flipped.system.hasPrefix("Custom standalone rules."))
+        XCTAssertTrue(flipped.system.contains("User direction override"))
+        XCTAssertEqual(flipped.user, "<text>\nAPI 幂等\n</text>")
+    }
+
+    func testStreamParserHandlesProgressiveDictionaryAndContextSense() {
+        let partial = """
+        @mode: dict
+        @dir: EN -> 中文
+        @headword: baked
+        @brief: 烘烤的；烘焙的
+        @us: /beɪkt/
+        @uk: /beɪkt/
+        @tags: Graphics | 3D
+        @context: 烘焙的；预计算的 | 图形学：提前写入贴图
+        @def: adj. | 烘焙的；烤干的
+        @form: 原形 | ba
+        """
+        let mid = LookupStreamParser.parse(partial, query: "baked", isFinal: false)
+        XCTAssertEqual(mid?.mode, .dictionary)
+        XCTAssertEqual(mid?.direction, .enToZh)
+        XCTAssertEqual(mid?.headword, "baked")
+        XCTAssertEqual(mid?.brief, "烘烤的；烘焙的")
+        XCTAssertEqual(mid?.phoneticUS, "/beɪkt/")
+        XCTAssertEqual(mid?.phoneticUK, "/beɪkt/")
+        XCTAssertEqual(mid?.tags, ["Graphics", "3D"])
+        XCTAssertEqual(mid?.contextSense?.meaning, "烘焙的；预计算的")
+        XCTAssertEqual(mid?.contextSense?.note, "图形学：提前写入贴图")
+        XCTAssertEqual(mid?.definitions.count, 1)
+        // Incomplete @form line without trailing newline is held until line completes.
+        XCTAssertEqual(mid?.forms.count, 0)
+
+        let full = partial + "ke\n@phrase: baked lighting | 烘焙光照\n"
+        let done = LookupStreamParser.parse(full, query: "baked", isFinal: true)
+        XCTAssertEqual(done?.forms, [.init(label: "原形", word: "bake")])
+        XCTAssertEqual(done?.phrases, [.init(term: "baked lighting", gloss: "烘焙光照")])
+        XCTAssertEqual(done?.primaryCopyText, "烘烤的；烘焙的")
+        XCTAssertTrue(done?.formattedFullText.contains("In context: 烘焙的；预计算的") == true)
+    }
+
+    func testStreamParserHandlesSentenceAndThinkingAndFallback() {
+        let streamed = """
+        <think>This is a full sentence.</think>
+        ```text
+        @mode: text
+        @dir: 中文 -> EN
+        @text:
+        Let's go swimming together.
+
+        Meet at the pool at 5.
+        ```
+        """
+        let entry = LookupStreamParser.parse(streamed, query: "我们一起去游泳\n五点在泳池见。", isFinal: true)
+        XCTAssertEqual(entry?.mode, .sentence)
+        XCTAssertEqual(entry?.direction, .zhToEn)
+        XCTAssertEqual(entry?.translation, "Let's go swimming together.\n\nMeet at the pool at 5.")
+        XCTAssertEqual(entry?.primaryCopyText, "Let's go swimming together.\n\nMeet at the pool at 5.")
+
+        // Plain prose fallback when a local model omits @mode tags.
+        let plain = LookupStreamParser.parse("Let's go swimming together.", query: "我们一起去游泳", isFinal: true)
+        XCTAssertEqual(plain?.mode, .sentence)
+        XCTAssertEqual(plain?.direction, .zhToEn)
+        XCTAssertEqual(plain?.translation, "Let's go swimming together.")
     }
 }
