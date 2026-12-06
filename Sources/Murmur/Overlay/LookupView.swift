@@ -1334,11 +1334,12 @@ private struct LookupTransition: Transition {
 
     func body(content: Content, phase: TransitionPhase) -> some View {
         let scale: CGFloat = phase.isIdentity ? 1 : (phase == .willAppear ? 0.92 : 0.95)
-        let offsetY: CGFloat = phase == .willAppear ? (anchorBelow ? -8 : 8) : 0
+        let offsetX: CGFloat = phase == .willAppear ? -4 : 0
+        let offsetY: CGFloat = phase == .willAppear ? (anchorBelow ? -6 : 6) : 0
         let blur: CGFloat = phase.isIdentity ? 0 : (phase == .willAppear ? 8 : 6)
         content
-            .scaleEffect(scale, anchor: anchorBelow ? .top : .bottom)
-            .offset(y: offsetY)
+            .scaleEffect(scale, anchor: anchorBelow ? .topLeading : .bottomLeading)
+            .offset(x: offsetX, y: offsetY)
             .blur(radius: blur)
             .opacity(phase.isIdentity ? 1 : 0)
     }

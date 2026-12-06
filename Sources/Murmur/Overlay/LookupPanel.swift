@@ -215,11 +215,24 @@ final class LookupController: NSObject, NSWindowDelegate {
 
     private func computeAnchor(from anchor: LookupAnchor, cardWidth: CGFloat) {
         let targetRect: NSRect
+        let idealLeft: CGFloat
+        let gapBelow: CGFloat
+        let gapAbove: CGFloat
+
         switch anchor {
         case .rect(let r):
             targetRect = r
+            // Align the card's left edge with the start of the selected text.
+            idealLeft = r.minX
+            gapBelow = Self.anchorGap
+            gapAbove = Self.anchorGap
         case .point(let p):
-            targetRect = NSRect(x: p.x - 1, y: p.y - 10, width: 2, height: 20)
+            targetRect = NSRect(x: p.x, y: p.y, width: 1, height: 1)
+            // Place the card's top-left corner to the bottom-right of the pointer,
+            // like a native macOS context menu.
+            idealLeft = p.x + 8
+            gapBelow = 10
+            gapAbove = 12
         }
 
         let center = NSPoint(x: targetRect.midX, y: targetRect.midY)
@@ -237,13 +250,12 @@ final class LookupController: NSObject, NSWindowDelegate {
         let openBelow = spaceBelow >= 280 || spaceBelow >= spaceAbove
         model.anchorBelow = openBelow
 
-        let idealLeft = targetRect.midX - cardWidth / 2
         anchorLeftX = max(visible.minX, min(idealLeft, visible.maxX - cardWidth))
 
         if openBelow {
-            anchorEdgeY = min(visible.maxY, max(visible.minY + 120, targetRect.minY - Self.anchorGap))
+            anchorEdgeY = min(visible.maxY, max(visible.minY + 120, targetRect.minY - gapBelow))
         } else {
-            anchorEdgeY = max(visible.minY, min(visible.maxY - 120, targetRect.maxY + Self.anchorGap))
+            anchorEdgeY = max(visible.minY, min(visible.maxY - 120, targetRect.maxY + gapAbove))
         }
     }
 
