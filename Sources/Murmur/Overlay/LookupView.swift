@@ -9,7 +9,7 @@ struct LookupHostView: View {
     let model: LookupModel
     let engine: LookupEngine
     let onCardSizeChange: (CGSize) -> Void
-    let onDragDelta: (NSPoint, CGFloat, CGFloat) -> Void
+    let onDrag: (LookupDragEvent) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -22,7 +22,7 @@ struct LookupHostView: View {
                     engine: engine,
                     snapshot: false,
                     onSizeChange: onCardSizeChange,
-                    onDragDelta: onDragDelta
+                    onDrag: onDrag
                 )
                 .padding(.top, pad.top)
                 .padding(.leading, pad.leading)
@@ -55,13 +55,14 @@ struct LookupView: View {
     var engine: LookupEngine? = nil
     var snapshot = false
     var onSizeChange: ((CGSize) -> Void)? = nil
-    var onDragDelta: ((NSPoint, CGFloat, CGFloat) -> Void)? = nil
+    var onDrag: ((LookupDragEvent) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var animatedSize = CGSize.zero
 
     static let compactWidth: CGFloat = 368
     static let sentenceWidth: CGFloat = 398
+    static let headerHeight: CGFloat = 34
     static let maxBodyHeight: CGFloat = 440
 
     private static let teal = Color(hex: 0x3DD6C0)
@@ -220,8 +221,8 @@ struct LookupView: View {
 
     private var headerBar: some View {
         ZStack {
-            if let onDragDelta {
-                WindowDragArea(onDragDelta: onDragDelta)
+            if let onDrag {
+                WindowDragArea(onDrag: onDrag)
             }
             HStack(spacing: 6) {
                 if !model.history.isEmpty {
@@ -261,9 +262,9 @@ struct LookupView: View {
                 }
             }
             .padding(.horizontal, 12)
-            .frame(height: 34)
+            .frame(height: Self.headerHeight)
         }
-        .frame(height: 34)
+        .frame(height: Self.headerHeight)
         .overlay(alignment: .bottom) {
             Rectangle().fill(.white.opacity(0.065)).frame(height: 0.5)
         }
@@ -1415,32 +1416,36 @@ private struct SkeletonBar: View {
 /// AppKit screen-space drag surface for silky, zero-jitter window dragging that
 /// automatically pins the lookup popup as soon as the user moves it.
 private struct WindowDragArea: NSViewRepresentable {
-    let onDragDelta: (NSPoint, CGFloat, CGFloat) -> Void
+    let onDrag: (LookupDragEvent) -> Void
 
     func makeNSView(context: Context) -> DragNSView {
         let view = DragNSView()
-        view.onDragDelta = onDragDelta
+        view.onDrag = onDrag
         return view
     }
 
     func updateNSView(_ nsView: DragNSView, context: Context) {
-        nsView.onDragDelta = onDragDelta
+        nsView.onDrag = onDrag
     }
 
     final class DragNSView: NSView {
-        var onDragDelta: ((NSPoint, CGFloat, CGFloat) -> Void)?
+        var onDrag: ((LookupDragEvent) -> Void)?
         private var startMouse: NSPoint = .zero
-        private var startOrigin: NSPoint = .zero
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func mouseDown(with event: NSEvent) {
-            guard let window else { return }
             startMouse = NSEvent.mouseLocation
-            startOrigin = window.frame.origin
+            onDrag?(.began)
         }
 
         override func mouseDragged(with event: NSEvent) {
             let now = NSEvent.mouseLocation
-            onDragDelta?(startOrigin, now.x - startMouse.x, now.y - startMouse.y)
+            onDrag?(.changed(dx: now.x - startMouse.x, dy: now.y - startMouse.y))
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            onDrag?(.ended)
         }
     }
 }

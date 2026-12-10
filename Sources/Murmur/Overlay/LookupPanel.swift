@@ -1,4 +1,5 @@
 import AppKit
+import MurmurCore
 import SwiftUI
 
 /// Where the Quick Lookup popup should anchor on screen (AppKit bottom-left coordinates).
@@ -7,6 +8,13 @@ enum LookupAnchor {
     case rect(NSRect)
     /// Fallback mouse pointer location when Accessibility bounds aren't exposed.
     case point(NSPoint)
+}
+
+/// Lifecycle events emitted by the header bar drag surface in screen coordinates.
+enum LookupDragEvent {
+    case began
+    case changed(dx: CGFloat, dy: CGFloat)
+    case ended
 }
 
 /// Interactive floating panel for Quick Lookup (⌃⌘E).
@@ -67,6 +75,7 @@ final class LookupController: NSObject, NSWindowDelegate {
     static let shadowPad = EdgeInsets(top: 22, leading: 26, bottom: 34, trailing: 26)
     private static let anchorGap: CGFloat = 10
     private static let screenMargin: CGFloat = 14
+    private static let dragMargin: CGFloat = 4
 
     /// Anchor geometry maintained across streaming height changes so the edge
     /// touching the selected text never jumps.
@@ -75,6 +84,8 @@ final class LookupController: NSObject, NSWindowDelegate {
     private var anchorScreenFrame: NSRect = .zero
     private var currentCardSize = CGSize(width: LookupView.compactWidth, height: 84)
     private var userDragged = false
+    private var isDragging = false
+    private var dragStartCardTopLeft: CGPoint = .zero
     /// True while opening a previously hidden panel until SwiftUI reports its
     /// first live measured card size for the new session (applied immediately, never deferred).
     private var awaitingInitialMeasure = false
@@ -91,13 +102,20 @@ final class LookupController: NSObject, NSWindowDelegate {
             model: model,
             engine: engine,
             onCardSizeChange: { [weak self] size in self?.handleCardSizeChange(size) },
-            onDragDelta: { [weak self] origin, dx, dy in self?.handleDrag(startOrigin: origin, dx: dx, dy: dy) }
+            onDrag: { [weak self] event in self?.handleDrag(event) }
         )
         let host = NSHostingView(rootView: root)
         host.sizingOptions = []
         host.autoresizingMask = [.width, .height]
         host.frame = panel.contentView?.bounds ?? NSRect(x: 0, y: 0, width: 420, height: 180)
         panel.contentView = host
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleScreenParametersChanged),
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: nil
+        )
 
         engine.onPresent = { [weak self] anchor, focusInput in
             self?.present(at: anchor, focusInput: focusInput)
@@ -168,6 +186,7 @@ final class LookupController: NSObject, NSWindowDelegate {
         removeMonitors()
         model.hover.reset()
         awaitingInitialMeasure = false
+        isDragging = false
         shrinkTask?.cancel()
         shrinkTask = nil
         suppressingResignDismiss = true
@@ -264,25 +283,15 @@ final class LookupController: NSObject, NSWindowDelegate {
         let panelW = cardSize.width + pad.leading + pad.trailing
         let panelH = cardSize.height + pad.top + pad.bottom
 
-        var cardLeft = anchorLeftX
-        if anchorScreenFrame.width > 0 {
-            cardLeft = max(anchorScreenFrame.minX, min(cardLeft, anchorScreenFrame.maxX - cardSize.width))
-        }
-        let panelX = cardLeft - pad.leading
-
-        let cardBottom: CGFloat
-        if model.anchorBelow {
-            let rawBottom = anchorEdgeY - cardSize.height
-            cardBottom = anchorScreenFrame.height > 0 ? max(anchorScreenFrame.minY, rawBottom) : rawBottom
-        } else {
-            let rawBottom = anchorEdgeY
-            if anchorScreenFrame.height > 0 {
-                cardBottom = min(rawBottom, anchorScreenFrame.maxY - cardSize.height)
-            } else {
-                cardBottom = rawBottom
-            }
-        }
-        let panelY = cardBottom - pad.bottom
+        let cardOrigin = LookupPlacement.clampAnchoredCardOrigin(
+            cardLeft: anchorLeftX,
+            anchorEdgeY: anchorEdgeY,
+            anchorBelow: model.anchorBelow,
+            cardSize: cardSize,
+            visibleBounds: anchorScreenFrame
+        )
+        let panelX = cardOrigin.x - pad.leading
+        let panelY = cardOrigin.y - pad.bottom
         return NSRect(x: round(panelX), y: round(panelY), width: ceil(panelW), height: ceil(panelH))
     }
 
@@ -324,8 +333,10 @@ final class LookupController: NSObject, NSWindowDelegate {
                 anchored = NSRect(x: target.minX, y: target.minY, width: max(panel.frame.width, target.width), height: max(panel.frame.height, target.height))
             }
             panel.setFrame(anchored, display: true)
-            scheduleTrim(to: target)
-        } else {
+            if !isDragging {
+                scheduleTrim(to: target)
+            }
+        } else if !isDragging {
             scheduleTrim(to: target)
         }
     }
@@ -343,29 +354,110 @@ final class LookupController: NSObject, NSWindowDelegate {
         }
     }
 
-    // MARK: Drag-to-Pin
+    // MARK: Drag-to-Pin & Screen Bounds
 
-    private func handleDrag(startOrigin: NSPoint, dx: CGFloat, dy: CGFloat) {
-        if !userDragged, hypot(dx, dy) > 3 {
-            userDragged = true
-            model.hover.updatePointer(nil)
-            engine.pinFromDrag()
-        }
-        guard userDragged else { return }
-        let newOrigin = NSPoint(x: round(startOrigin.x + dx), y: round(startOrigin.y + dy))
-        panel.setFrameOrigin(newOrigin)
+    private var allScreenBounds: [ScreenBounds] {
+        NSScreen.screens.map { ScreenBounds(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+    }
 
+    private var visibleCardOriginInScreen: CGPoint {
         let pad = Self.shadowPad
-        anchorLeftX = panel.frame.minX + pad.leading
-        if model.anchorBelow {
-            anchorEdgeY = panel.frame.maxY - pad.top
-        } else {
-            anchorEdgeY = panel.frame.minY + pad.bottom
+        let cardX = panel.frame.minX + pad.leading
+        let cardY: CGFloat = model.anchorBelow
+            ? (panel.frame.maxY - pad.top - currentCardSize.height)
+            : (panel.frame.minY + pad.bottom)
+        return CGPoint(x: cardX, y: cardY)
+    }
+
+    private func insetScreenBounds(_ visibleFrame: CGRect, margin: CGFloat) -> CGRect {
+        guard visibleFrame.width > 0, visibleFrame.height > 0 else { return .zero }
+        let dx = visibleFrame.width > margin * 2 ? margin : 0
+        let dy = visibleFrame.height > margin * 2 ? margin : 0
+        return visibleFrame.insetBy(dx: dx, dy: dy)
+    }
+
+    private func handleDrag(_ event: LookupDragEvent) {
+        switch event {
+        case .began:
+            let cardOrigin = visibleCardOriginInScreen
+            dragStartCardTopLeft = CGPoint(x: cardOrigin.x, y: cardOrigin.y + currentCardSize.height)
+            isDragging = false
+
+        case .changed(let dx, let dy):
+            if !isDragging {
+                guard hypot(dx, dy) > 3 else { return }
+                isDragging = true
+                userDragged = true
+                shrinkTask?.cancel()
+                shrinkTask = nil
+                model.hover.updatePointer(nil)
+                engine.pinFromDrag()
+            }
+
+            let proposedCardOrigin = CGPoint(
+                x: dragStartCardTopLeft.x + dx,
+                y: dragStartCardTopLeft.y + dy - currentCardSize.height
+            )
+            let clamped = LookupPlacement.clampCardOrigin(
+                proposedOrigin: proposedCardOrigin,
+                cardSize: currentCardSize,
+                pointer: NSEvent.mouseLocation,
+                screens: allScreenBounds,
+                margin: Self.dragMargin,
+                headerHeight: LookupView.headerHeight
+            )
+
+            let pad = Self.shadowPad
+            let cardOffsetY: CGFloat = model.anchorBelow
+                ? (panel.frame.height - pad.top - currentCardSize.height)
+                : pad.bottom
+            let panelOrigin = NSPoint(
+                x: round(clamped.origin.x - pad.leading),
+                y: round(clamped.origin.y - cardOffsetY)
+            )
+            panel.setFrameOrigin(panelOrigin)
+
+            anchorLeftX = clamped.origin.x
+            anchorEdgeY = model.anchorBelow
+                ? (clamped.origin.y + currentCardSize.height)
+                : clamped.origin.y
+            let inset = insetScreenBounds(clamped.screenVisibleFrame, margin: Self.dragMargin)
+            if inset.width > 0, inset.height > 0 {
+                anchorScreenFrame = inset
+            }
+
+        case .ended:
+            let wasDragging = isDragging
+            isDragging = false
+            if wasDragging, model.isVisible {
+                let exact = frameFor(cardSize: currentCardSize)
+                if abs(panel.frame.width - exact.width) > 1 || abs(panel.frame.height - exact.height) > 1 {
+                    scheduleTrim(to: exact)
+                }
+            }
         }
-        let mid = NSPoint(x: panel.frame.midX, y: panel.frame.midY)
-        if let screen = NSScreen.screens.first(where: { $0.frame.contains(mid) }) {
-            anchorScreenFrame = screen.visibleFrame.insetBy(dx: Self.screenMargin, dy: Self.screenMargin)
+    }
+
+    @objc private func handleScreenParametersChanged() {
+        guard model.isVisible, panel.isVisible, !isDragging else { return }
+        let margin = userDragged ? Self.dragMargin : Self.screenMargin
+        let clamped = LookupPlacement.clampCardOrigin(
+            proposedOrigin: visibleCardOriginInScreen,
+            cardSize: currentCardSize,
+            pointer: nil,
+            screens: allScreenBounds,
+            margin: margin,
+            headerHeight: LookupView.headerHeight
+        )
+        anchorLeftX = clamped.origin.x
+        anchorEdgeY = model.anchorBelow
+            ? (clamped.origin.y + currentCardSize.height)
+            : clamped.origin.y
+        let inset = insetScreenBounds(clamped.screenVisibleFrame, margin: margin)
+        if inset.width > 0, inset.height > 0 {
+            anchorScreenFrame = inset
         }
+        panel.setFrame(frameFor(cardSize: currentCardSize), display: true)
     }
 
     // MARK: Dismissal Monitors

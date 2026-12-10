@@ -100,7 +100,7 @@ Demo scripts, mock app windows, and wallpapers live in `Sources/Murmur/App/Films
 
 ## Code layout
 
-- `Sources/MurmurCore`: Platform-agnostic core logic, including the Doubao binary codec and WebSocket session, reconnectable transcriber (`ResilientTranscriber`), local PCM storage (`RecordingStore`), quiet-timeout tracker (`SilenceWatch`), OpenAI-compatible streaming client (`OpenRouterClient`), polish/translate/lookup prompts and streaming parser (`LookupPrompt`, `LookupStreamParser`), shortcut definitions, and usage math.
+- `Sources/MurmurCore`: Platform-agnostic core logic, including the Doubao binary codec and WebSocket session, reconnectable transcriber (`ResilientTranscriber`), local PCM storage (`RecordingStore`), quiet-timeout tracker (`SilenceWatch`), OpenAI-compatible streaming client (`OpenRouterClient`), polish/translate/lookup prompts, streaming parser, and screen-bound placement math (`LookupPrompt`, `LookupStreamParser`, `LookupPlacement`), shortcut definitions, and usage math.
 - `Sources/Murmur`: macOS app target:
   - `Engine/`: Dictation orchestration (`DictationEngine`, `HUDModel`) and independent Quick Lookup orchestration (`LookupEngine`, `LookupModel`).
   - `System/`: Global hotkeys, `AVAudioEngine` capture, synthesized audio cues, Youdao pronunciation playback (`PronunciationPlayer`), permission checks, settings/key storage, and Accessibility/clipboard text bridging (including selection bounds and surrounding context).

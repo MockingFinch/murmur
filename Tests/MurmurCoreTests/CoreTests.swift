@@ -322,3 +322,182 @@ final class LookupTests: XCTestCase {
         XCTAssertEqual(plain?.translation, "Let's go swimming together.")
     }
 }
+
+final class LookupPlacementTests: XCTestCase {
+    private let laptop = ScreenBounds(
+        frame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+        visibleFrame: CGRect(x: 0, y: 70, width: 1512, height: 875) // 37pt menu bar, 70pt bottom Dock
+    )
+
+    func testSingleScreenClampsAllFourEdgesBelowMenuBarAndAboveDock() {
+        let card = CGSize(width: 368, height: 220)
+
+        // Dragged way past the top menu bar: top of card must stop at visible.maxY - 4 (941).
+        let top = LookupPlacement.clampCardOrigin(
+            proposedOrigin: CGPoint(x: 500, y: 900),
+            cardSize: card,
+            pointer: CGPoint(x: 600, y: 975),
+            screens: [laptop],
+            margin: 4
+        )
+        XCTAssertEqual(top.origin.y + card.height, 941)
+        XCTAssertEqual(top.origin.x, 500)
+
+        // Dragged below the bottom Dock: bottom of card must stop at visible.minY + 4 (74).
+        let bottom = LookupPlacement.clampCardOrigin(
+            proposedOrigin: CGPoint(x: 500, y: -40),
+            cardSize: card,
+            pointer: CGPoint(x: 600, y: 20),
+            screens: [laptop],
+            margin: 4
+        )
+        XCTAssertEqual(bottom.origin.y, 74)
+
+        // Dragged off left and right edges.
+        let left = LookupPlacement.clampCardOrigin(
+            proposedOrigin: CGPoint(x: -180, y: 400),
+            cardSize: card,
+            pointer: CGPoint(x: 10, y: 500),
+            screens: [laptop],
+            margin: 4
+        )
+        XCTAssertEqual(left.origin.x, 4)
+
+        let right = LookupPlacement.clampCardOrigin(
+            proposedOrigin: CGPoint(x: 1400, y: 400),
+            cardSize: card,
+            pointer: CGPoint(x: 1500, y: 500),
+            screens: [laptop],
+            margin: 4
+        )
+        XCTAssertEqual(right.origin.x + card.width, 1508)
+    }
+
+    func testOversizedCardPinsHeaderBelowMenuBar() {
+        let tallCard = CGSize(width: 368, height: 1000)
+        let res = LookupPlacement.clampCardOrigin(
+            proposedOrigin: CGPoint(x: 300, y: 200),
+            cardSize: tallCard,
+            pointer: CGPoint(x: 400, y: 960),
+            screens: [laptop],
+            margin: 4
+        )
+        XCTAssertEqual(res.origin.y + tallCard.height, 941)
+    }
+
+    func testSideBySideMonitorsAllowSmoothCrossingButBlockLShapedVoid() {
+        let external = ScreenBounds(
+            frame: CGRect(x: 1512, y: 0, width: 1920, height: 1080),
+            visibleFrame: CGRect(x: 1512, y: 0, width: 1920, height: 1055)
+        )
+        let card = CGSize(width: 368, height: 220)
+
+        // Straddling seam at y = 500 (header at 720, valid on both screens): allowed smoothly.
+        let across = LookupPlacement.clampCardOrigin(
+            proposedOrigin: CGPoint(x: 1380, y: 500),
+            cardSize: card,
+            pointer: CGPoint(x: 1490, y: 700),
+            screens: [laptop, external],
+            margin: 4
+        )
+        XCTAssertEqual(across.origin.x, 1380)
+
+        // Near top of taller external monitor (header at 1040, above laptop's 945):
+        // must NOT overhang left into dead space above the laptop.
+        let overhang = LookupPlacement.clampCardOrigin(
+            proposedOrigin: CGPoint(x: 1400, y: 820),
+            cardSize: card,
+            pointer: CGPoint(x: 1560, y: 1030),
+            screens: [laptop, external],
+            margin: 4
+        )
+        XCTAssertEqual(overhang.origin.x, 1516)
+        XCTAssertEqual(overhang.origin.y + card.height, 1040)
+
+        // Once pointer moves onto laptop, card drops cleanly below laptop's menu bar.
+        let crossedToLaptop = LookupPlacement.clampCardOrigin(
+            proposedOrigin: CGPoint(x: 1200, y: 820),
+            cardSize: card,
+            pointer: CGPoint(x: 1400, y: 960),
+            screens: [laptop, external],
+            margin: 4
+        )
+        XCTAssertEqual(crossedToLaptop.origin.y + card.height, 941)
+    }
+
+    func testVerticallyStackedMonitorsProtectLowerMenuBarWhileAllowingTransition() {
+        let upper = ScreenBounds(
+            frame: CGRect(x: 0, y: 982, width: 1920, height: 1080),
+            visibleFrame: CGRect(x: 0, y: 982, width: 1920, height: 1055)
+        )
+        let card = CGSize(width: 368, height: 300)
+
+        // Pointer still on lower screen inside its menu bar strip: card stops below lower menu bar.
+        let lowerStop = LookupPlacement.clampCardOrigin(
+            proposedOrigin: CGPoint(x: 400, y: 680),
+            cardSize: card,
+            pointer: CGPoint(x: 500, y: 965),
+            screens: [laptop, upper],
+            margin: 4
+        )
+        XCTAssertEqual(lowerStop.origin.y + card.height, 941)
+
+        // Pointer crosses onto upper screen: header stays cleanly on upper screen (>= 982 + 34),
+        // while body may smoothly straddle down onto the lower screen.
+        let upperEntry = LookupPlacement.clampCardOrigin(
+            proposedOrigin: CGPoint(x: 400, y: 700),
+            cardSize: card,
+            pointer: CGPoint(x: 500, y: 1000),
+            screens: [laptop, upper],
+            margin: 4
+        )
+        XCTAssertEqual(upperEntry.origin.y + card.height, 982 + 34)
+
+        // Dragged past upper monitor's menu bar: stops at upper.visible.maxY - 4 (2033).
+        let upperTop = LookupPlacement.clampCardOrigin(
+            proposedOrigin: CGPoint(x: 400, y: 1900),
+            cardSize: card,
+            pointer: CGPoint(x: 500, y: 2050),
+            screens: [laptop, upper],
+            margin: 4
+        )
+        XCTAssertEqual(upperTop.origin.y + card.height, 2033)
+    }
+
+    func testDisplayDisconnectReclampsStrandedCardIntoRemainingScreen() {
+        let card = CGSize(width: 368, height: 220)
+        let reclamped = LookupPlacement.clampCardOrigin(
+            proposedOrigin: CGPoint(x: 2400, y: 1200),
+            cardSize: card,
+            pointer: nil,
+            screens: [laptop],
+            margin: 4
+        )
+        XCTAssertEqual(reclamped.origin.x + card.width, 1508)
+        XCTAssertEqual(reclamped.origin.y + card.height, 941)
+    }
+
+    func testAnchoredOriginClampsBothVerticalBoundsWithTopPriority() {
+        let vis = CGRect(x: 14, y: 84, width: 1484, height: 847) // maxY = 931
+        let card = CGSize(width: 368, height: 300)
+
+        // anchorBelow with stale anchorEdgeY above visible top must clamp top <= 931.
+        let belowTop = LookupPlacement.clampAnchoredCardOrigin(
+            cardLeft: 200, anchorEdgeY: 980, anchorBelow: true, cardSize: card, visibleBounds: vis
+        )
+        XCTAssertEqual(belowTop.y + card.height, 931)
+
+        // !anchorBelow with rawBottom below visible bottom must clamp bottom >= 84.
+        let aboveBottom = LookupPlacement.clampAnchoredCardOrigin(
+            cardLeft: 200, anchorEdgeY: 20, anchorBelow: false, cardSize: card, visibleBounds: vis
+        )
+        XCTAssertEqual(aboveBottom.y, 84)
+
+        // Oversized card: top edge wins so header stays below menu bar.
+        let huge = CGSize(width: 368, height: 1000)
+        let oversized = LookupPlacement.clampAnchoredCardOrigin(
+            cardLeft: 200, anchorEdgeY: 200, anchorBelow: true, cardSize: huge, visibleBounds: vis
+        )
+        XCTAssertEqual(oversized.y + huge.height, 931)
+    }
+}
