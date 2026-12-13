@@ -501,3 +501,124 @@ final class LookupPlacementTests: XCTestCase {
         XCTAssertEqual(oversized.y + huge.height, 931)
     }
 }
+
+final class PasteTargetPolicyTests: XCTestCase {
+    func testDirectAndAncestorContentEditableRecognition() {
+        // Standard text field / text area
+        XCTAssertTrue(PasteTargetPolicy.isDirectlyEditable(AXNodeSnapshot(role: "AXTextArea")))
+        XCTAssertTrue(PasteTargetPolicy.isDirectlyEditable(AXNodeSnapshot(role: "AXTextField")))
+        XCTAssertFalse(PasteTargetPolicy.isDirectlyEditable(AXNodeSnapshot(role: "AXTextField", isSecure: true)))
+
+        // Chromium/Electron contenteditable with settable AXSelectedText or marker range
+        XCTAssertTrue(PasteTargetPolicy.isDirectlyEditable(AXNodeSnapshot(role: "AXGroup", isSelectedTextSettable: true)))
+        XCTAssertTrue(PasteTargetPolicy.isDirectlyEditable(AXNodeSnapshot(
+            role: "AXGroup", isValueSettable: true, hasTextSelectionOrCaretAttribute: true
+        )))
+        // Slider with settable AXValue but no text caret attribute must NOT look editable
+        XCTAssertFalse(PasteTargetPolicy.isDirectlyEditable(AXNodeSnapshot(
+            role: "AXSlider", isValueSettable: true, hasTextSelectionOrCaretAttribute: false
+        )))
+
+        // Focused AXStaticText nested inside an AXTextArea (Lexical / ProseMirror / rich editor)
+        let nestedText = [
+            AXNodeSnapshot(role: "AXStaticText"),
+            AXNodeSnapshot(role: "AXGroup"),
+            AXNodeSnapshot(role: "AXTextArea"),
+            AXNodeSnapshot(role: "AXWebArea"),
+        ]
+        XCTAssertEqual(
+            PasteTargetPolicy.decide(focusedChain: nestedText, hasEditablePointerTarget: false, allowPointerFallback: true),
+            .caret
+        )
+        XCTAssertEqual(
+            PasteTargetPolicy.decide(focusedChain: nestedText, hasEditablePointerTarget: false, allowPointerFallback: false),
+            .caret
+        )
+    }
+
+    func testButtonInsideCompositeInputIsNotPromotedToEditable() {
+        let stopButtonInChatBox = [
+            AXNodeSnapshot(role: "AXButton"),
+            AXNodeSnapshot(role: "AXTextArea"),
+            AXNodeSnapshot(role: "AXWebArea"),
+        ]
+        XCTAssertFalse(PasteTargetPolicy.isEditableChain(stopButtonInChatBox))
+        XCTAssertEqual(
+            PasteTargetPolicy.decide(focusedChain: stopButtonInChatBox, hasEditablePointerTarget: false, allowPointerFallback: true),
+            .nowhere
+        )
+        XCTAssertEqual(
+            PasteTargetPolicy.decide(focusedChain: stopButtonInChatBox, hasEditablePointerTarget: true, allowPointerFallback: true),
+            .pointer
+        )
+    }
+
+    func testOpaqueWebViewsAndContainersPasteOptimisticallyOnDictation() {
+        // Electron/VS Code/Antigravity webview returning AXWebArea, AXWindow, or AXStaticText inside AXWebArea
+        for role in ["AXWebArea", "AXWindow", "AXApplication", "AXScrollArea", "AXSplitGroup", "AXTabGroup"] {
+            let chain = [AXNodeSnapshot(role: role)]
+            XCTAssertEqual(
+                PasteTargetPolicy.decide(focusedChain: chain, hasEditablePointerTarget: false, allowPointerFallback: true),
+                .unknown,
+                "Expected dictation into opaque \(role) to paste optimistically"
+            )
+            // Pointer fallback still takes priority when hovering over an explicit text field
+            XCTAssertEqual(
+                PasteTargetPolicy.decide(focusedChain: chain, hasEditablePointerTarget: true, allowPointerFallback: true),
+                .pointer
+            )
+            // Selection rewrite on an uneditable webview/document remains read-only (.nowhere)
+            XCTAssertEqual(
+                PasteTargetPolicy.decide(focusedChain: chain, hasEditablePointerTarget: false, allowPointerFallback: false),
+                .nowhere
+            )
+        }
+
+        // AXStaticText inside AXWebArea (e.g., Lexical placeholder or contenteditable leaf without AXEditableAncestor)
+        let webStaticText = [
+            AXNodeSnapshot(role: "AXStaticText"),
+            AXNodeSnapshot(role: "AXGroup"),
+            AXNodeSnapshot(role: "AXWebArea"),
+        ]
+        XCTAssertEqual(
+            PasteTargetPolicy.decide(focusedChain: webStaticText, hasEditablePointerTarget: false, allowPointerFallback: true),
+            .unknown
+        )
+        XCTAssertEqual(
+            PasteTargetPolicy.decide(focusedChain: webStaticText, hasEditablePointerTarget: false, allowPointerFallback: false),
+            .nowhere
+        )
+
+        // Native read-only AXStaticText outside any web area stays .nowhere
+        let nativeLabel = [
+            AXNodeSnapshot(role: "AXStaticText"),
+            AXNodeSnapshot(role: "AXGroup"),
+            AXNodeSnapshot(role: "AXWindow"),
+        ]
+        XCTAssertEqual(
+            PasteTargetPolicy.decide(focusedChain: nativeLabel, hasEditablePointerTarget: false, allowPointerFallback: true),
+            .nowhere
+        )
+    }
+
+    func testDefinitelyNonTextAndSecureControlsStillBlockPaste() {
+        for role in ["AXList", "AXOutline", "AXTable", "AXRow", "AXButton", "AXCheckBox", "AXSlider", "AXImage", "AXLink"] {
+            XCTAssertEqual(
+                PasteTargetPolicy.decide(
+                    focusedChain: [AXNodeSnapshot(role: role)],
+                    hasEditablePointerTarget: false,
+                    allowPointerFallback: true
+                ),
+                .nowhere
+            )
+        }
+        XCTAssertEqual(
+            PasteTargetPolicy.decide(
+                focusedChain: [AXNodeSnapshot(role: "AXTextField", isSecure: true)],
+                hasEditablePointerTarget: false,
+                allowPointerFallback: true
+            ),
+            .nowhere
+        )
+    }
+}

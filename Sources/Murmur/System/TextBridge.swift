@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import MurmurCore
 
 /// Reading what the user selected, and putting text where they type.
 ///
@@ -292,7 +293,13 @@ enum TextBridge {
         if let e = elementAttribute(app, kAXFocusedUIElementAttribute) { return e }
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.3)
-        return elementAttribute(system, kAXFocusedUIElementAttribute)
+        if let e = elementAttribute(system, kAXFocusedUIElementAttribute) {
+            var elPID: pid_t = 0
+            if AXUIElementGetPid(e, &elPID) == .success, elPID == pid {
+                return e
+            }
+        }
+        return nil
     }
 
     private static func isSecure(_ e: AXUIElement) -> Bool {
@@ -351,14 +358,39 @@ enum TextBridge {
         }
         _ = await waitForModifierRelease()
 
-        switch findTarget(allowPointerFallback: allowPointerFallback) {
+        // Ensure Chromium/Electron apps (and freshly spawned webview renderers)
+        // have their accessibility tree woken up before inspecting focus.
+        if let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            if AccessibilityBooster.shared.boost(front) {
+                try? await Task.sleep(nanoseconds: 40_000_000)
+            }
+        }
+
+        var target = findTarget(allowPointerFallback: allowPointerFallback)
+        let needsRetry: Bool
+        switch target {
+        case .unknown, .nowhere: needsRetry = true
+        case .caret, .pointer: needsRetry = false
+        }
+        if needsRetry,
+           let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+           AccessibilityBooster.shared.isChromiumBased(front),
+           AccessibilityBooster.shared.boost(front, force: true) {
+            try? await Task.sleep(nanoseconds: 40_000_000)
+            target = findTarget(allowPointerFallback: allowPointerFallback)
+        }
+
+        switch target {
         case .caret, .unknown:
             break
         case .pointer(let element, let point):
             guard await focus(element, at: point) else {
                 return .copied("Couldn't reach the field under the pointer. Paste with ⌘V.")
             }
-        case .nowhere:
+        case .nowhere(let diagnostic):
+            NSLog("Murmur: paste target .nowhere (%@)", diagnostic)
             return .copied(allowPointerFallback
                            ? "No text field at the cursor or under the pointer. Paste with ⌘V."
                            : "The selected text isn't editable. Paste with ⌘V.")
@@ -387,65 +419,189 @@ enum TextBridge {
         /// The app in front doesn't say what has focus: paste and hope, as a person would.
         case unknown
         /// Focus is somewhere that takes no text, and the pointer isn't over a field.
-        case nowhere
+        case nowhere(String)
     }
 
     private static func findTarget(allowPointerFallback: Bool) -> Target {
         let front = NSWorkspace.shared.frontmostApplication
         let focused = front.flatMap { focusedElement(pid: $0.processIdentifier) }
-        if let focused, isEditable(focused) { return .caret }
-        if allowPointerFallback, let frontPID = front?.processIdentifier,
-           let (element, point) = editableUnderPointer(inApp: frontPID) {
-            return .pointer(element, point)
+        let focusedChain = focused.map { snapshotChain(from: $0) } ?? []
+
+        if PasteTargetPolicy.isEditableChain(focusedChain) {
+            return .caret
         }
-        if let focused, let role = stringAttribute(focused, kAXRoleAttribute), notTextRoles.contains(role) { return .nowhere }
-        return .unknown
+
+        let pointerHit: (AXUIElement, CGPoint)?
+        if allowPointerFallback, let frontPID = front?.processIdentifier {
+            pointerHit = editableUnderPointer(inApp: frontPID)
+        } else {
+            pointerHit = nil
+        }
+
+        switch PasteTargetPolicy.decide(
+            focusedChain: focusedChain,
+            hasEditablePointerTarget: pointerHit != nil,
+            allowPointerFallback: allowPointerFallback
+        ) {
+        case .caret:
+            return .caret
+        case .pointer:
+            if let (element, point) = pointerHit { return .pointer(element, point) }
+            return .unknown
+        case .unknown:
+            return .unknown
+        case .nowhere:
+            let roles = focusedChain.map { $0.role ?? "nil" }.joined(separator: " -> ")
+            let info = "front=\(front?.bundleIdentifier ?? "nil") allowPointer=\(allowPointerFallback) subrole=\(focusedChain.first?.subrole ?? "nil") chain=[\(roles)]"
+            return .nowhere(info)
+        }
     }
 
-    private static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
+    private static let maxAncestorDepth = 16
 
-    /// Roles that are surely not somewhere to type.
-    private static let notTextRoles: Set<String> = [
-        "AXList", "AXOutline", "AXTable", "AXBrowser", "AXRow", "AXCell", "AXGrid", "AXImage", "AXButton",
-        "AXMenuItem", "AXMenuBarItem", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXSlider",
-        "AXDockItem", "AXLink", "AXStaticText", "AXWebArea", "AXScrollArea", "AXSplitGroup", "AXTabGroup",
-        "AXToolbar", "AXWindow", "AXApplication", "AXDisclosureTriangle",
-    ]
-
-    /// Whether an element takes typed text: a text control, something inside
-    /// an editable web region, or anything with a settable value and a caret.
-    private static func isEditable(_ e: AXUIElement) -> Bool {
-        if isSecure(e) { return false }
-        if let role = stringAttribute(e, kAXRoleAttribute), textRoles.contains(role) { return true }
-        if elementAttribute(e, "AXEditableAncestor") != nil { return true }
-        var settable: DarwinBoolean = false
-        if AXUIElementIsAttributeSettable(e, kAXValueAttribute as CFString, &settable) == .success, settable.boolValue,
-           selectedRange(e) != nil {
-            return true
+    private static func snapshot(_ e: AXUIElement) -> AXNodeSnapshot {
+        let role = stringAttribute(e, kAXRoleAttribute)
+        let subrole = stringAttribute(e, kAXSubroleAttribute)
+        let secure = subrole == (kAXSecureTextFieldSubrole as String)
+        if secure {
+            return AXNodeSnapshot(role: role, subrole: subrole, isSecure: true)
         }
-        return false
+        if let role, PasteTargetPolicy.textRoles.contains(role) {
+            return AXNodeSnapshot(role: role, subrole: subrole)
+        }
+        if let subrole, PasteTargetPolicy.textSubroles.contains(subrole) {
+            return AXNodeSnapshot(role: role, subrole: subrole)
+        }
+        let hasEditableAncestor =
+            elementAttribute(e, "AXEditableAncestor") != nil ||
+            elementAttribute(e, "AXHighestEditableAncestor") != nil
+        if hasEditableAncestor {
+            return AXNodeSnapshot(role: role, subrole: subrole, hasEditableAncestor: true)
+        }
+
+        var selSettable: DarwinBoolean = false
+        let isSelectedTextSettable =
+            AXUIElementIsAttributeSettable(e, kAXSelectedTextAttribute as CFString, &selSettable) == .success &&
+            selSettable.boolValue
+        if isSelectedTextSettable {
+            return AXNodeSnapshot(role: role, subrole: subrole, isSelectedTextSettable: true)
+        }
+
+        var valSettable: DarwinBoolean = false
+        let isValueSettable =
+            AXUIElementIsAttributeSettable(e, kAXValueAttribute as CFString, &valSettable) == .success &&
+            valSettable.boolValue
+        let hasTextAttr: Bool
+        if isValueSettable {
+            hasTextAttr =
+                selectedRange(e) != nil ||
+                hasAttribute(e, "AXSelectedTextMarkerRange") ||
+                hasAttribute(e, kAXInsertionPointLineNumberAttribute as String) ||
+                hasAttribute(e, kAXNumberOfCharactersAttribute as String)
+        } else {
+            hasTextAttr = false
+        }
+
+        return AXNodeSnapshot(
+            role: role,
+            subrole: subrole,
+            isSecure: false,
+            hasEditableAncestor: false,
+            isSelectedTextSettable: false,
+            isValueSettable: isValueSettable,
+            hasTextSelectionOrCaretAttribute: hasTextAttr
+        )
+    }
+
+    /// Walks child → parent up to `maxAncestorDepth` levels, stopping early as soon
+    /// as editability, security, or a top-level document/window boundary is reached.
+    private static func snapshotChain(from element: AXUIElement) -> [AXNodeSnapshot] {
+        var chain: [AXNodeSnapshot] = []
+        var current = element
+        let first = snapshot(current)
+        chain.append(first)
+        if first.isSecure || PasteTargetPolicy.isDirectlyEditable(first) {
+            return chain
+        }
+        if let role = first.role,
+           PasteTargetPolicy.nonEditableInteractiveControlRoles.contains(role) ||
+           role == "AXWebArea" || role == "AXWindow" || role == "AXApplication" {
+            return chain
+        }
+
+        for _ in 0 ..< maxAncestorDepth {
+            guard let parent = elementAttribute(current, kAXParentAttribute) else { break }
+            current = parent
+            let snap = snapshot(current)
+            chain.append(snap)
+            if snap.isSecure || PasteTargetPolicy.isDirectlyEditable(snap) {
+                break
+            }
+            if let role = snap.role, role == "AXWebArea" || role == "AXWindow" || role == "AXApplication" {
+                break
+            }
+        }
+        return chain
     }
 
     /// The text field under the mouse pointer in the frontmost app, with the
     /// point in screen coordinates (top-left origin). Restricting to `frontPID`
-    /// prevents accidentally clicking and focusing a background window.
+    /// prevents accidentally clicking and focusing a background window, while
+    /// looking straight through Murmur's own floating overlays (e.g. `HUDPanel`).
     private static func editableUnderPointer(inApp frontPID: pid_t) -> (AXUIElement, CGPoint)? {
         let mouse = NSEvent.mouseLocation
         guard let primary = NSScreen.screens.first else { return nil }
         let point = CGPoint(x: mouse.x, y: primary.frame.maxY - mouse.y)
+        let myPID = ProcessInfo.processInfo.processIdentifier
+
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.3)
         var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
-              var element = hit else { return nil }
-        var pid: pid_t = 0
-        guard AXUIElementGetPid(element, &pid) == .success,
-              pid == frontPID,
-              pid != ProcessInfo.processInfo.processIdentifier else { return nil }
-        for _ in 0 ..< 6 {
-            if isEditable(element) { return (element, point) }
-            guard let parent = elementAttribute(element, kAXParentAttribute) else { break }
-            element = parent
+        var startElement: AXUIElement?
+        if AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success,
+           let hit {
+            var pid: pid_t = 0
+            if AXUIElementGetPid(hit, &pid) == .success {
+                if pid == frontPID && pid != myPID {
+                    startElement = hit
+                } else if pid == myPID {
+                    // Pointer sits under Murmur's own HUD/overlay: hit-test frontmost app directly.
+                    let appEl = AXUIElementCreateApplication(frontPID)
+                    AXUIElementSetMessagingTimeout(appEl, 0.3)
+                    var appHit: AXUIElement?
+                    if AXUIElementCopyElementAtPosition(appEl, Float(point.x), Float(point.y), &appHit) == .success {
+                        startElement = appHit
+                    }
+                }
+            }
+        }
+
+        guard var current = startElement else { return nil }
+        let first = snapshot(current)
+        if first.isSecure { return nil }
+        if PasteTargetPolicy.isDirectlyEditable(first) {
+            let target = first.hasEditableAncestor
+                ? (elementAttribute(current, "AXEditableAncestor") ?? current)
+                : current
+            return (target, point)
+        }
+        if let role = first.role, PasteTargetPolicy.nonEditableInteractiveControlRoles.contains(role) {
+            return nil
+        }
+        for _ in 0 ..< maxAncestorDepth {
+            guard let parent = elementAttribute(current, kAXParentAttribute) else { break }
+            current = parent
+            let snap = snapshot(current)
+            if snap.isSecure { return nil }
+            if PasteTargetPolicy.isDirectlyEditable(snap) {
+                let target = snap.hasEditableAncestor
+                    ? (elementAttribute(current, "AXEditableAncestor") ?? current)
+                    : current
+                return (target, point)
+            }
+            if let role = snap.role, role == "AXWebArea" || role == "AXWindow" || role == "AXApplication" {
+                break
+            }
         }
         return nil
     }
@@ -458,12 +614,19 @@ enum TextBridge {
         let inFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
         if inFront, AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
             try? await Task.sleep(nanoseconds: 60_000_000)
-            if let now = focusedElement(pid: pid), isEditable(now) { return true }
+            if let now = focusedElement(pid: pid), PasteTargetPolicy.isEditableChain(snapshotChain(from: now)) {
+                return true
+            }
         }
         click(at: point)
         try? await Task.sleep(nanoseconds: 220_000_000)
         guard let now = focusedElement(pid: pid) else { return true }
-        return isEditable(now) || !(stringAttribute(now, kAXRoleAttribute).map(notTextRoles.contains) ?? false)
+        let chain = snapshotChain(from: now)
+        return PasteTargetPolicy.decide(
+            focusedChain: chain,
+            hasEditablePointerTarget: false,
+            allowPointerFallback: true
+        ) != .nowhere
     }
 
     private static func click(at point: CGPoint) {
@@ -524,6 +687,11 @@ enum TextBridge {
         return AXValueGetValue(v as! AXValue, .cfRange, &range) ? range : nil
     }
 
+    private static func hasAttribute(_ e: AXUIElement, _ attribute: String) -> Bool {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(e, attribute as CFString, &v) == .success && v != nil
+    }
+
     private static func pointAttribute(_ e: AXUIElement, _ attribute: String) -> CGPoint? {
         var v: CFTypeRef?
         guard AXUIElementCopyAttributeValue(e, attribute as CFString, &v) == .success, let v,
@@ -582,36 +750,51 @@ final class AccessibilityBooster {
 
     private static let chromiumBrowsers: Set<String> = [
         "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.canary", "org.chromium.Chromium",
-        "com.microsoft.edgemac", "com.brave.Browser", "company.thebrowser.Browser", "com.vivaldi.Vivaldi",
-        "com.operasoftware.Opera",
+        "com.microsoft.edgemac", "com.brave.Browser", "company.thebrowser.Browser", "company.thebrowser.dia",
+        "com.vivaldi.Vivaldi", "com.operasoftware.Opera", "ai.perplexity.comet",
     ]
 
     func start() {
         let center = NSWorkspace.shared.notificationCenter
         observers.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-            MainActor.assumeIsolated { AccessibilityBooster.shared.boost(app) }
+            MainActor.assumeIsolated { _ = AccessibilityBooster.shared.boost(app) }
         })
         observers.append(center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
             MainActor.assumeIsolated { _ = AccessibilityBooster.shared.boosted.remove(app.processIdentifier) }
         })
-        if let front = NSWorkspace.shared.frontmostApplication { boost(front) }
+        if let front = NSWorkspace.shared.frontmostApplication { _ = boost(front) }
     }
 
-    func boost(_ app: NSRunningApplication) {
+    /// Asks a Chromium/Electron app to populate its accessibility tree.
+    /// Returns `true` when `AXManualAccessibility` was freshly applied (or re-applied
+    /// with `force: true`) and succeeded. Failed attempts are never cached so apps
+    /// that were still booting on activation will be retried cleanly.
+    @discardableResult
+    func boost(_ app: NSRunningApplication, force: Bool = false) -> Bool {
         let pid = app.processIdentifier
-        guard AXIsProcessTrusted(), !boosted.contains(pid), isChromiumBased(app) else { return }
-        boosted.insert(pid)
+        guard AXIsProcessTrusted(), isChromiumBased(app) else { return false }
+        guard force || !boosted.contains(pid) else { return false }
         let element = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(element, 0.3)
-        AXUIElementSetAttributeValue(element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        let status = AXUIElementSetAttributeValue(element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        if status == .success {
+            let inserted = boosted.insert(pid).inserted
+            return inserted || force
+        }
+        return false
     }
 
-    private func isChromiumBased(_ app: NSRunningApplication) -> Bool {
+    func isChromiumBased(_ app: NSRunningApplication) -> Bool {
         if let id = app.bundleIdentifier, Self.chromiumBrowsers.contains(id) { return true }
         guard let url = app.bundleURL else { return false }
-        let electron = url.appendingPathComponent("Contents/Frameworks/Electron Framework.framework")
-        return FileManager.default.fileExists(atPath: electron.path)
+        let frameworks = url.appendingPathComponent("Contents/Frameworks")
+        let markers = [
+            "Electron Framework.framework",
+            "Chromium Embedded Framework.framework",
+            "Google Chrome Framework.framework",
+        ]
+        return markers.contains { FileManager.default.fileExists(atPath: frameworks.appendingPathComponent($0).path) }
     }
 }
