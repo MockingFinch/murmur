@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import Foundation
 import Observation
 
@@ -34,6 +34,8 @@ final class PronunciationPlayer: NSObject, AVAudioPlayerDelegate, AVSpeechSynthe
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var synthesizer: AVSpeechSynthesizer?
     @ObservationIgnored private var fetchTask: Task<Void, Never>?
+    @ObservationIgnored private var playbackToken: UInt64 = 0
+    @ObservationIgnored private let audioQueue = DispatchQueue(label: "local.murmur.pronunciation", qos: .userInitiated)
     @ObservationIgnored private var cache: [String: Data] = [:]
     @ObservationIgnored private var cacheOrder: [String] = []
     @ObservationIgnored private let maxCacheEntries = 60
@@ -113,10 +115,13 @@ final class PronunciationPlayer: NSObject, AVAudioPlayerDelegate, AVSpeechSynthe
     }
 
     func stop() {
+        playbackToken &+= 1
         fetchTask?.cancel()
         fetchTask = nil
-        player?.stop()
-        player = nil
+        if let current = player {
+            player = nil
+            audioQueue.async { current.stop() }
+        }
         if synthesizer?.isSpeaking == true {
             synthesizer?.stopSpeaking(at: .immediate)
         }
@@ -125,19 +130,54 @@ final class PronunciationPlayer: NSObject, AVAudioPlayerDelegate, AVSpeechSynthe
     }
 
     private func startAudio(data: Data, id: String, fallbackText: String, accent: Accent) {
-        do {
-            let p = try AVAudioPlayer(data: data)
-            p.delegate = self
-            p.volume = 0.92
-            guard p.play() else {
-                speakFallback(fallbackText, accent: accent, id: id)
-                return
+        playbackToken &+= 1
+        let token = playbackToken
+        activeID = id
+        loadingID = nil
+
+        audioQueue.async { [weak self] in
+            var startedPlayer: AVAudioPlayer?
+            for candidateUID in AudioOutputRouter.shared.mediaCandidates() {
+                guard let p = try? AVAudioPlayer(data: data) else { break }
+                p.volume = 0.92
+                if let uid = candidateUID {
+                    p.currentDevice = uid
+                }
+                let t0 = Date()
+                let ok = p.play()
+                let elapsed = Date().timeIntervalSince(t0)
+                if !ok || elapsed > 1.5, let uid = candidateUID {
+                    AudioOutputRouter.shared.markStalled(uid)
+                    NSLog("Murmur: audio output '%@' stalled for pronunciation (ok=%d, %.2fs)", uid, ok ? 1 : 0, elapsed)
+                }
+                if ok {
+                    startedPlayer = p
+                    break
+                }
             }
-            player = p
-            activeID = id
-            loadingID = nil
-        } catch {
-            speakFallback(fallbackText, accent: accent, id: id)
+
+            Task { @MainActor [weak self] in
+                guard let self else {
+                    startedPlayer?.stop()
+                    return
+                }
+                guard self.playbackToken == token else {
+                    if let stale = startedPlayer {
+                        self.audioQueue.async { stale.stop() }
+                    }
+                    return
+                }
+                if let startedPlayer {
+                    startedPlayer.delegate = self
+                    self.player = startedPlayer
+                    if !startedPlayer.isPlaying {
+                        self.player = nil
+                        self.activeID = nil
+                    }
+                } else {
+                    self.speakFallback(fallbackText, accent: accent, id: id)
+                }
+            }
         }
     }
 

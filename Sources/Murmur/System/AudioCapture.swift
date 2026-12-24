@@ -50,22 +50,11 @@ struct AudioInputDevice: Identifiable, Hashable, Sendable {
 /// input (for example, MacBook Pro Microphone instead of AirPods HFP).
 enum AudioDevices {
     static func inputs() -> [AudioInputDevice] {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDevices,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var size: UInt32 = 0
-        let sys = AudioObjectID(kAudioObjectSystemObject)
-        guard AudioObjectGetPropertyDataSize(sys, &address, 0, nil, &size) == noErr, size > 0 else { return [] }
-        let count = Int(size) / MemoryLayout<AudioDeviceID>.size
-        var ids = [AudioDeviceID](repeating: 0, count: count)
-        guard AudioObjectGetPropertyData(sys, &address, 0, nil, &size, &ids) == noErr else { return [] }
-
+        let ids = allDeviceIDs()
         let defaultID = defaultInputDeviceID()
         var list: [AudioInputDevice] = []
         for id in ids {
-            guard hasInputStreams(id),
+            guard hasStreams(id, scope: kAudioObjectPropertyScopeInput),
                   let uid = stringProperty(id, kAudioDevicePropertyDeviceUID), !uid.isEmpty,
                   let name = stringProperty(id, kAudioObjectPropertyName), !name.isEmpty else { continue }
             let transport = uint32Property(id, kAudioDevicePropertyTransportType) ?? 0
@@ -102,8 +91,48 @@ enum AudioDevices {
     }
 
     static func defaultInputDeviceID() -> AudioDeviceID? {
+        defaultDeviceID(kAudioHardwarePropertyDefaultInputDevice)
+    }
+
+    static func defaultOutputDeviceUID() -> String? {
+        guard let id = defaultDeviceID(kAudioHardwarePropertyDefaultOutputDevice) else { return nil }
+        return stringProperty(id, kAudioDevicePropertyDeviceUID)
+    }
+
+    static func defaultSystemOutputDeviceUID() -> String? {
+        guard let id = defaultDeviceID(kAudioHardwarePropertyDefaultSystemOutputDevice) else { return nil }
+        return stringProperty(id, kAudioDevicePropertyDeviceUID)
+    }
+
+    static func builtInOutputDeviceUID() -> String? {
+        for id in allDeviceIDs() {
+            guard hasStreams(id, scope: kAudioObjectPropertyScopeOutput),
+                  (uint32Property(id, kAudioDevicePropertyDeviceIsAlive) ?? 1) != 0,
+                  uint32Property(id, kAudioDevicePropertyTransportType) == kAudioDeviceTransportTypeBuiltIn,
+                  let uid = stringProperty(id, kAudioDevicePropertyDeviceUID), !uid.isEmpty else { continue }
+            return uid
+        }
+        return nil
+    }
+
+    private static func allDeviceIDs() -> [AudioDeviceID] {
         var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        let sys = AudioObjectID(kAudioObjectSystemObject)
+        guard AudioObjectGetPropertyDataSize(sys, &address, 0, nil, &size) == noErr, size > 0 else { return [] }
+        let count = Int(size) / MemoryLayout<AudioDeviceID>.size
+        var ids = [AudioDeviceID](repeating: 0, count: count)
+        guard AudioObjectGetPropertyData(sys, &address, 0, nil, &size, &ids) == noErr else { return [] }
+        return ids
+    }
+
+    private static func defaultDeviceID(_ selector: AudioObjectPropertySelector) -> AudioDeviceID? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: selector,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
@@ -114,10 +143,10 @@ enum AudioDevices {
         return id
     }
 
-    private static func hasInputStreams(_ id: AudioDeviceID) -> Bool {
+    private static func hasStreams(_ id: AudioDeviceID, scope: AudioObjectPropertyScope) -> Bool {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyStreams,
-            mScope: kAudioObjectPropertyScopeInput,
+            mScope: scope,
             mElement: kAudioObjectPropertyElementMain
         )
         var size: UInt32 = 0
@@ -179,6 +208,11 @@ final class AudioCapture: @unchecked Sendable {
     private var listeners: [ListenerToken] = []
     private let lock = NSLock()
     private var running = false
+
+    /// Name of the currently active microphone, when running.
+    var activeDeviceName: String? {
+        lock.withLock { session?.device.name }
+    }
 
     init(preferredDeviceUID: String = "") {
         self.preferredDeviceUID = preferredDeviceUID

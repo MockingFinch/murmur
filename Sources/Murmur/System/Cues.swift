@@ -1,7 +1,71 @@
-import AppKit
+import AVFoundation
+import Foundation
+
+/// Tracks audio output devices that recently stalled or failed (for example, an
+/// HDMI TV / screen-mirroring sink whose CoreAudio IO thread times out after ~10 s)
+/// so UI cues and pronunciation playback stay responsive and fall back cleanly to
+/// macOS's system sound output or built-in speakers.
+final class AudioOutputRouter: @unchecked Sendable {
+    static let shared = AudioOutputRouter()
+
+    private let lock = NSLock()
+    private var stalledUntil: [String: Date] = [:]
+    private let cooldown: TimeInterval = 120
+
+    func isStalled(_ uid: String) -> Bool {
+        lock.withLock {
+            guard let until = stalledUntil[uid] else { return false }
+            if Date() >= until {
+                stalledUntil.removeValue(forKey: uid)
+                return false
+            }
+            return true
+        }
+    }
+
+    func markStalled(_ uid: String) {
+        lock.withLock {
+            stalledUntil[uid] = Date().addingTimeInterval(cooldown)
+        }
+    }
+
+    /// Output device UIDs for short UI sound effects: prefers macOS's Sound Effects
+    /// output (`kAudioHardwarePropertyDefaultSystemOutputDevice`) with built-in speakers
+    /// as automatic fallback.
+    func cueCandidates() -> [String?] {
+        candidates(from: [
+            AudioDevices.defaultSystemOutputDeviceUID(),
+            AudioDevices.builtInOutputDeviceUID(),
+        ])
+    }
+
+    /// Output device UIDs for spoken pronunciation: prefers the active default output,
+    /// falling back to Sound Effects output and built-in speakers if HDMI/mirroring stalls.
+    func mediaCandidates() -> [String?] {
+        candidates(from: [
+            AudioDevices.defaultOutputDeviceUID(),
+            AudioDevices.defaultSystemOutputDeviceUID(),
+            AudioDevices.builtInOutputDeviceUID(),
+        ])
+    }
+
+    private func candidates(from rawList: [String?]) -> [String?] {
+        var unique: [String] = []
+        for uid in rawList.compactMap({ $0 }) where !uid.isEmpty && !unique.contains(uid) {
+            unique.append(uid)
+        }
+        let healthy = unique.filter { !isStalled($0) }
+        if !healthy.isEmpty { return healthy }
+        return unique.isEmpty ? [nil] : unique
+    }
+}
 
 /// Warm, felt-damped sound cues in the midrange (C4–C5, 247–523 Hz),
 /// designed to stay gentle and fatigue-free across intensive daily dictation.
+///
+/// Playback always runs off the main thread on macOS's Sound Effects output
+/// (falling back to built-in speakers if an output device stalls), so a hung
+/// HDMI/AirPlay mirroring sink can never freeze dictation or the HUD.
 ///
 /// The cues trace a calm F-major pentatonic arc across a session:
 /// - `start`: soft rising fourth (C4 → F4, mic live)
@@ -14,25 +78,21 @@ import AppKit
 /// - `cancel`: muted step down (D4 → C4)
 /// - `problem`: calm low double tap (E4 → B3)
 @MainActor
-enum Cue {
+enum Cue: Hashable, Sendable {
     case start, stop, switchToTranslate, switchToPolish, stage, done, doneBig, cancel, problem, copy
-
-    private static var cache: [String: NSSound] = [:]
 
     static func play(_ cue: Cue) {
         guard AppSettings.shared.sounds else { return }
-        let key = "\(cue)"
-        let sound = cache[key] ?? {
-            let s = NSSound(data: wav(for: cue))
-            s?.volume = volume(for: cue)
-            cache[key] = s
-            return s
-        }()
-        sound?.stop()
-        sound?.play()
+        CuePlayback.shared.enqueue(cue)
     }
 
-    private static func volume(for cue: Cue) -> Float {
+    /// Blocks on the background cue queue until pending playback completes;
+    /// used only by `--self-test-audio` verification.
+    static func waitForPlaybackForSelfTest(timeout: TimeInterval = 3.0) -> (device: String?, ok: Bool, elapsedMs: Int)? {
+        CuePlayback.shared.waitForIdle(timeout: timeout)
+    }
+
+    nonisolated static func volume(for cue: Cue) -> Float {
         switch cue {
         case .start: return 0.25
         case .stop: return 0.19
@@ -55,7 +115,7 @@ enum Cue {
         var warmth: Double = 0.0 // subtle sub-octave body for chord resolutions
     }
 
-    private static func wav(for cue: Cue) -> Data {
+    nonisolated static func wav(for cue: Cue) -> Data {
         switch cue {
         case .start:
             // C4 -> F4: soft welcoming rising fourth
@@ -124,7 +184,7 @@ enum Cue {
     /// Uses a raised-cosine attack (zero click), fast-damped wooden 2nd harmonic
     /// with no sharp upper overtones, subtle pitch bloom, and a gentle 1.4 kHz
     /// low-pass smoothing pass so nothing ever hits the harsh 2–5 kHz band.
-    private static func synth(_ notes: [Note]) -> Data {
+    nonisolated private static func synth(_ notes: [Note]) -> Data {
         let rate = 44_100.0
         let end = (notes.map { $0.at + $0.length }.max() ?? 0.1) + 0.04
         var mix = [Double](repeating: 0, count: Int(ceil(end * rate)))
@@ -192,5 +252,95 @@ enum Cue {
             data.append(UnsafeBufferPointer(start: UnsafeRawPointer($0.baseAddress!).assumingMemoryBound(to: UInt8.self), count: $0.count * 2))
         }
         return data
+    }
+}
+
+/// Serial off-main-thread playback queue for `Cue`: coalesces rapid triggers,
+/// drops stale cues if an audio device stalled, and routes via `AudioOutputRouter`.
+private final class CuePlayback: @unchecked Sendable {
+    static let shared = CuePlayback()
+
+    private let queue = DispatchQueue(label: "local.murmur.cues", qos: .userInteractive)
+    private let lock = NSLock()
+    private var pending: (cue: Cue, at: Date)?
+    private var scheduled = false
+
+    // Accessed strictly on `queue`.
+    private var wavCache: [Cue: Data] = [:]
+    private var activePlayer: AVAudioPlayer?
+    private var lastOutcome: (device: String?, ok: Bool, elapsedMs: Int)?
+
+    func enqueue(_ cue: Cue) {
+        let shouldDispatch: Bool = lock.withLock {
+            pending = (cue, Date())
+            if scheduled { return false }
+            scheduled = true
+            return true
+        }
+        if shouldDispatch {
+            queue.async { self.drain() }
+        }
+    }
+
+    func waitForIdle(timeout: TimeInterval) -> (device: String?, ok: Bool, elapsedMs: Int)? {
+        let sema = DispatchSemaphore(value: 0)
+        var outcome: (device: String?, ok: Bool, elapsedMs: Int)?
+        queue.async {
+            outcome = self.lastOutcome
+            sema.signal()
+        }
+        _ = sema.wait(timeout: .now() + timeout)
+        return outcome
+    }
+
+    private func drain() {
+        while true {
+            let next: (cue: Cue, at: Date)? = lock.withLock {
+                let item = pending
+                pending = nil
+                if item == nil { scheduled = false }
+                return item
+            }
+            guard let item = next else { return }
+            // Skip stale cues that waited behind a stalled output device.
+            guard Date().timeIntervalSince(item.at) < 0.6 else { continue }
+            playNow(item.cue, enqueuedAt: item.at)
+        }
+    }
+
+    private func playNow(_ cue: Cue, enqueuedAt: Date) {
+        let data = wavCache[cue] ?? {
+            let d = Cue.wav(for: cue)
+            wavCache[cue] = d
+            return d
+        }()
+        let volume = Cue.volume(for: cue)
+
+        activePlayer?.stop()
+        activePlayer = nil
+
+        for candidateUID in AudioOutputRouter.shared.cueCandidates() {
+            // Stop retrying if a newer cue arrived or this one went stale.
+            let superseded: Bool = lock.withLock { pending != nil }
+            if superseded || Date().timeIntervalSince(enqueuedAt) > 1.2 { return }
+
+            guard let player = try? AVAudioPlayer(data: data) else { return }
+            player.volume = volume
+            if let uid = candidateUID {
+                player.currentDevice = uid
+            }
+            let started = Date()
+            let ok = player.play()
+            let elapsed = Date().timeIntervalSince(started)
+            lastOutcome = (candidateUID, ok, Int(elapsed * 1000))
+            if !ok || elapsed > 1.5, let uid = candidateUID {
+                AudioOutputRouter.shared.markStalled(uid)
+                NSLog("Murmur: audio output '%@' stalled for cue (ok=%d, %.2fs)", uid, ok ? 1 : 0, elapsed)
+            }
+            if ok {
+                activePlayer = player
+                return
+            }
+        }
     }
 }

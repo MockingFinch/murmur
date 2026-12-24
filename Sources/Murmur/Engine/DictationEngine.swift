@@ -111,13 +111,13 @@ final class DictationEngine {
     /// A press of either shortcut: starts a session when idle, finishes when
     /// listening with the active mode's shortcut, or switches modes seamlessly
     /// when the other shortcut is pressed mid-session.
-    func press(_ intent: Intent) {
+    func press(_ intent: Intent, at eventTime: Date = Date()) {
         let now = Date()
         guard now.timeIntervalSince(lastPress) > 0.25 else { return }
         lastPress = now
         switch state {
         case .idle:
-            pressStartedAt = now
+            pressStartedAt = eventTime
             begin(intent)
             holdSessionRun = run
             holdSessionIntent = intent
@@ -190,9 +190,9 @@ final class DictationEngine {
 
     /// Releasing a shortcut after holding it at least `holdThreshold` stops
     /// the dictation it started (hybrid hold-to-talk). Quick taps stay in toggle mode.
-    func release(_ intent: Intent) {
+    func release(_ intent: Intent, at eventTime: Date = Date()) {
         guard holdSessionRun == run, holdSessionIntent == intent, let started = pressStartedAt else { return }
-        let held = Date().timeIntervalSince(started)
+        let held = eventTime.timeIntervalSince(started)
         holdSessionRun = nil
         holdSessionIntent = nil
         pressStartedAt = nil

@@ -59,14 +59,14 @@ enum AppHotkey: CaseIterable {
         case .dictate:
             return Hotkeys.shared.register(
                 id, shortcut,
-                onRelease: { DictationEngine.shared.release(.dictate) },
-                action: { DictationEngine.shared.press(.dictate) }
+                onRelease: { DictationEngine.shared.release(.dictate, at: Hotkeys.shared.lastEventTime) },
+                action: { DictationEngine.shared.press(.dictate, at: Hotkeys.shared.lastEventTime) }
             )
         case .translate:
             return Hotkeys.shared.register(
                 id, shortcut,
-                onRelease: { DictationEngine.shared.release(.translate) },
-                action: { DictationEngine.shared.press(.translate) }
+                onRelease: { DictationEngine.shared.release(.translate, at: Hotkeys.shared.lastEventTime) },
+                action: { DictationEngine.shared.press(.translate, at: Hotkeys.shared.lastEventTime) }
             )
         case .lookup:
             return Hotkeys.shared.register(

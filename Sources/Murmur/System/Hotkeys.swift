@@ -15,6 +15,9 @@ final class Hotkeys {
     private var pressActions: [UInt32: () -> Void] = [:]
     private var releaseActions: [UInt32: () -> Void] = [:]
     private var installed = false
+    /// Wall-clock timestamp captured directly in the Carbon hotkey callback so
+    /// hold-vs-tap duration is immune to any main-runloop delay.
+    private(set) var lastEventTime = Date()
 
     /// Registers `shortcut`; false when another app already holds it.
     @discardableResult
@@ -42,8 +45,15 @@ final class Hotkeys {
 
     func isRegistered(_ id: ID) -> Bool { refs[id.rawValue] != nil }
 
-    fileprivate func firePressed(_ id: UInt32) { pressActions[id]?() }
-    fileprivate func fireReleased(_ id: UInt32) { releaseActions[id]?() }
+    fileprivate func firePressed(_ id: UInt32, at time: Date) {
+        lastEventTime = time
+        pressActions[id]?()
+    }
+
+    fileprivate func fireReleased(_ id: UInt32, at time: Date) {
+        lastEventTime = time
+        releaseActions[id]?()
+    }
 
     private func installIfNeeded() {
         guard !installed else { return }
@@ -64,12 +74,13 @@ private func hotKeyHandler(_ next: EventHandlerCallRef?, _ event: EventRef?, _ d
     guard status == noErr else { return status }
     let key = id.id
     let kind = GetEventKind(event)
+    let eventTime = Date()
     DispatchQueue.main.async {
         MainActor.assumeIsolated {
             if kind == UInt32(kEventHotKeyReleased) {
-                Hotkeys.shared.fireReleased(key)
+                Hotkeys.shared.fireReleased(key, at: eventTime)
             } else {
-                Hotkeys.shared.firePressed(key)
+                Hotkeys.shared.firePressed(key, at: eventTime)
             }
         }
     }
