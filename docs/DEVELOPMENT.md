@@ -100,10 +100,10 @@ Demo scripts, mock app windows, and wallpapers live in `Sources/Murmur/App/Films
 
 ## Code layout
 
-- `Sources/MurmurCore`: Platform-agnostic core logic, including the Doubao binary codec and WebSocket session, reconnectable transcriber (`ResilientTranscriber`), local PCM storage (`RecordingStore`), quiet-timeout tracker (`SilenceWatch`), OpenAI-compatible streaming client (`OpenRouterClient`), polish/translate/lookup prompts, streaming parser, screen-bound placement math, and paste-target classification (`LookupPrompt`, `LookupStreamParser`, `LookupPlacement`, `PasteTargetPolicy`), shortcut definitions, and usage math.
+- `Sources/MurmurCore`: Platform-agnostic core logic, including the Doubao binary codec and WebSocket session, reconnectable transcriber (`ResilientTranscriber`), local PCM storage (`RecordingStore`), quiet-timeout tracker (`SilenceWatch`), OpenAI-compatible streaming client (`OpenRouterClient`), polish/translate/lookup prompts, streaming parser, screen-bound placement math, paste-target classification, and audio input fallback policy (`LookupPrompt`, `LookupStreamParser`, `LookupPlacement`, `PasteTargetPolicy`, `AudioInputPolicy`), shortcut definitions, and usage math.
 - `Sources/Murmur`: macOS app target:
   - `Engine/`: Dictation orchestration (`DictationEngine`, `HUDModel`) and independent Quick Lookup orchestration (`LookupEngine`, `LookupModel`).
-  - `System/`: Global hotkeys, `AVAudioEngine` capture, synthesized audio cues, Youdao pronunciation playback (`PronunciationPlayer`), permission checks, settings/key storage, and Accessibility/clipboard text bridging (including selection bounds and surrounding context).
+  - `System/`: Global hotkeys, input-only CoreAudio `AUHAL` microphone capture, synthesized audio cues, Youdao pronunciation playback (`PronunciationPlayer`), permission checks, settings/key storage, and Accessibility/clipboard text bridging (including selection bounds and surrounding context).
   - `Overlay/`: Non-activating floating dictation capsule (`HUDPanel`, `HUDView`, `Waveform`) and selection-anchored Quick Lookup popup (`LookupPanel`, `LookupView`).
   - `UI/`: Resizable SwiftUI settings window and pages.
   - `App/`: Menu bar controller, app lifecycle, and offscreen snapshot/film tools.

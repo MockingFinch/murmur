@@ -622,3 +622,84 @@ final class PasteTargetPolicyTests: XCTestCase {
         )
     }
 }
+
+final class AudioInputPolicyTests: XCTestCase {
+    private let builtIn = AudioInputDescriptor(uid: "builtin", name: "MacBook Pro Microphone", isDefault: false, isBuiltIn: true)
+    private let iphone = AudioInputDescriptor(uid: "iphone", name: "iPhone Microphone", isDefault: false)
+    private let virtualMirror = AudioInputDescriptor(uid: "imobie-virt", name: "iMobie Speaker", isDefault: false, isVirtual: true)
+    private let aggregateMirror = AudioInputDescriptor(uid: "imobie-agg", name: "iMobie Aggregate Device", isDefault: false, isAggregate: true)
+    private let usbMic = AudioInputDescriptor(uid: "usb-yeti", name: "Blue Yeti", isDefault: false)
+
+    func testSystemDefaultBuiltInIsFirstWhenMirroringHDMIOutput() {
+        let builtInDefault = AudioInputDescriptor(uid: "builtin", name: "MacBook Pro Microphone", isDefault: true, isBuiltIn: true)
+        let ordered = AudioInputPolicy.orderedCandidates(
+            devices: [virtualMirror, aggregateMirror, iphone, builtInDefault],
+            preferredUID: ""
+        )
+        XCTAssertEqual(ordered.first?.uid, "builtin")
+    }
+
+    func testScreenMirroringVirtualOrAggregateDefaultPrefersBuiltInMacMic() {
+        let virtDefault = AudioInputDescriptor(uid: "imobie-virt", name: "iMobie Speaker", isDefault: true, isVirtual: true)
+        let orderedVirt = AudioInputPolicy.orderedCandidates(
+            devices: [virtDefault, aggregateMirror, builtIn],
+            preferredUID: ""
+        )
+        XCTAssertEqual(orderedVirt.map(\.uid), ["builtin", "imobie-virt", "imobie-agg"])
+
+        let aggDefault = AudioInputDescriptor(uid: "imobie-agg", name: "iMobie Aggregate Device", isDefault: true, isAggregate: true)
+        let orderedAgg = AudioInputPolicy.orderedCandidates(
+            devices: [virtualMirror, aggDefault, builtIn],
+            preferredUID: ""
+        )
+        XCTAssertEqual(orderedAgg.map(\.uid), ["builtin", "imobie-agg", "imobie-virt"])
+    }
+
+    func testPhysicalExternalDefaultIsTriedFirstWithBuiltInFallback() {
+        let usbDefault = AudioInputDescriptor(uid: "usb-yeti", name: "Blue Yeti", isDefault: true)
+        let ordered = AudioInputPolicy.orderedCandidates(
+            devices: [virtualMirror, builtIn, usbDefault],
+            preferredUID: ""
+        )
+        XCTAssertEqual(ordered.map(\.uid), ["usb-yeti", "builtin", "imobie-virt"])
+    }
+
+    func testPinnedDeviceAlwaysHonoredFirstWithBuiltInFallback() {
+        // Even if the user explicitly pins a virtual device (e.g., Krisp), honor it first.
+        let ordered = AudioInputPolicy.orderedCandidates(
+            devices: [builtIn, usbMic, virtualMirror],
+            preferredUID: "imobie-virt"
+        )
+        XCTAssertEqual(ordered.map(\.uid), ["imobie-virt", "builtin", "usb-yeti"])
+    }
+
+    func testDesktopMacWithoutBuiltInMicUsesVirtualDefaultCleanly() {
+        let virtDefault = AudioInputDescriptor(uid: "krisp", name: "Krisp Microphone", isDefault: true, isVirtual: true)
+        let ordered = AudioInputPolicy.orderedCandidates(devices: [virtDefault], preferredUID: "")
+        XCTAssertEqual(ordered.map(\.uid), ["krisp"])
+    }
+
+    func testDeadDevicesAreSkippedInFavorOfAliveFallback() {
+        let deadUSB = AudioInputDescriptor(uid: "usb-dead", name: "Unplugged USB", isDefault: true, isAlive: false)
+        let ordered = AudioInputPolicy.orderedCandidates(devices: [deadUSB, builtIn], preferredUID: "")
+        XCTAssertEqual(ordered.map(\.uid), ["builtin"])
+    }
+
+    func testMidSessionDefaultChangeIgnoresVirtualMirroringHijack() {
+        // Starting screen mirroring mid-sentence must NOT kick capture off built-in mic.
+        XCTAssertFalse(AudioInputPolicy.shouldFollowDefaultInputChange(
+            current: builtIn, newDefault: virtualMirror, preferredUID: ""
+        ))
+        XCTAssertFalse(AudioInputPolicy.shouldFollowDefaultInputChange(
+            current: builtIn, newDefault: aggregateMirror, preferredUID: ""
+        ))
+        // Plugging in a real USB mic while unpinned DOES follow.
+        XCTAssertTrue(AudioInputPolicy.shouldFollowDefaultInputChange(
+            current: builtIn, newDefault: usbMic, preferredUID: ""
+        ))
+        // When pinned to a specific mic, ignore default input changes.
+        XCTAssertFalse(AudioInputPolicy.shouldFollowDefaultInputChange(
+            current: builtIn, newDefault: usbMic, preferredUID: "builtin"
+        ))
+    }
+}
